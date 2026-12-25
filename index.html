@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SatisPlaner — Satisfactory 1.0 Power Planer</title>
+  <title>SatisPlaner — Satisfactory 1.0 Power &amp; Item Planer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fa9549'/%3E%3Cpath d='M16 4L26.4 10V22L16 28L5.6 22V10L16 4Z' fill='%2311161d' fill-opacity='.18' stroke='%2311161d' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M17.8 8L10.8 17.2H15.4L14 24L21.2 14.6H16.6L17.8 8Z' fill='%2311161d'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles/main.css" />
 </head>
 <body>
@@ -14,29 +15,59 @@
     <div class="caution-stripe"></div>
     <div class="header-inner">
       <div class="brand">
-        <div class="brand-mark">SP</div>
-        <div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M16 2.5L27.7 9.25V22.75L16 29.5L4.3 22.75V9.25L16 2.5Z" fill="#141921" fill-opacity="0.22" stroke="#11161d" stroke-width="2.2" stroke-linejoin="round" />
+            <path d="M17.9 7.2L10.3 17.3H15.4L13.9 24.8L21.7 14.5H16.6L17.9 7.2Z" fill="#11161d" />
+          </svg>
+        </div>
+        <div class="brand-text">
           <h1 id="brandTitle">SatisPlaner</h1>
-          <div class="subtitle" id="brandSubtitle">Satisfactory 1.0 • Power &amp; Factory Engineering</div>
+          <div class="subtitle" id="brandSubtitle">FICSIT Telemetry • Satisfactory 1.0</div>
         </div>
       </div>
 
       <nav class="main-nav" aria-label="Hauptnavigation">
-        <button type="button" class="nav-btn active" data-view="power">
-          <span>⚡</span>
+        <button type="button" class="nav-btn active" data-view="power" title="Shortcut: 1">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
           <span id="navPowerLabel">Power Planer</span>
         </button>
-        <button type="button" class="nav-btn" data-view="items">
-          <span>🏭</span>
+        <button type="button" class="nav-btn" data-view="items" title="Shortcut: 2">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 20V8l6 4V8l6 4V4h8v16H2z"></path><path d="M17 14h2"></path><path d="M17 17h2"></path></svg>
           <span id="navItemsLabel">Item Planer</span>
-          <span class="pill-soon" id="step2Pill">Schritt 2</span>
+          <span class="pill-live" id="step2Pill">Phase 2</span>
         </button>
       </nav>
 
       <div class="header-actions">
         <select id="presetSelect" class="preset-select" aria-label="Preset auswählen"></select>
-        <button type="button" class="btn btn-primary" id="copyBlueprintBtn">Bauplan kopieren</button>
-        <button type="button" class="btn" id="resetBtn">Zurücksetzen</button>
+
+        <button type="button" class="btn btn-icon-label" id="shareLinkBtn" title="Share Link kopieren">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+          <span id="shareLinkLabel">Share</span>
+        </button>
+
+        <button type="button" class="btn btn-icon-label" id="exportJsonBtn" title="JSON exportieren">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span id="exportJsonLabel">JSON</span>
+        </button>
+
+        <button type="button" class="btn btn-icon-label" id="importJsonBtn" title="JSON importieren">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+          <span id="importJsonLabel">Import</span>
+        </button>
+        <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
+
+        <button type="button" class="btn btn-primary btn-icon-label" id="copyBlueprintBtn" title="Markdown Blueprint kopieren">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+          <span id="copyBlueprintLabel">Markdown</span>
+        </button>
+
+        <button type="button" class="btn btn-danger btn-icon-label" id="resetBtn" title="Zurücksetzen">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+          <span id="resetBtnLabel">Reset</span>
+        </button>
+
         <div class="lang-toggle" role="group" aria-label="Sprache">
           <button type="button" class="lang-btn active" data-lang="de">DE</button>
           <button type="button" class="lang-btn" data-lang="en">EN</button>
@@ -46,7 +77,7 @@
   </header>
 
   <main class="app-main">
-    <!-- Step 1: Power Planner -->
+    <!-- Phase 1: Power Planner -->
     <section id="powerPlannerView">
       <div class="power-type-bar" role="tablist">
         <button type="button" class="type-tab active" data-type="nuclear" id="typeTabNuclear">☢ Atomkraft</button>
@@ -89,28 +120,26 @@
       </div>
     </section>
 
-    <!-- Step 2: Item Planner Placeholder -->
-    <section id="itemPlannerView" class="hidden">
-      <div class="step2-card">
-        <span class="badge raw">ROADMAP</span>
-        <h2 id="step2Title">Item Planer — kommt in Schritt 2</h2>
-        <p id="step2Desc" class="text-secondary"></p>
-        <ul id="step2List" class="step2-list"></ul>
-        <button type="button" class="btn btn-primary" id="backToPowerBtn">Zurück zum Power Planer</button>
-      </div>
-    </section>
+    <!-- Phase 2: Item Planner (populated by src/ui/itemPlanner.js) -->
+    <section id="itemPlannerView" class="hidden"></section>
   </main>
 
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
   <footer class="app-footer">
-    <span>SatisPlaner • Alle Werte basieren auf Satisfactory 1.0</span>
-    <span>Local-first • Kein Build-Step erforderlich</span>
+    <span>SatisPlaner v2 • FICSIT Telemetry • Satisfactory 1.0</span>
+    <span>Local-first • Shortcuts: <kbd>1</kbd> Power / <kbd>2</kbd> Items • Kein Build-Step erforderlich</span>
   </footer>
 
-  <!-- Classic defer scripts (works via http:// and file:// without CORS) -->
+  <!-- Classic defer scripts (exact load order; works via http:// and file:// without CORS) -->
   <script defer src="src/data/i18n.js"></script>
   <script defer src="src/data/gameData.js"></script>
+  <script defer src="src/data/itemRecipes.js"></script>
   <script defer src="src/engine/powerCalculator.js"></script>
+  <script defer src="src/engine/itemCalculator.js"></script>
+  <script defer src="src/ui/graphCanvas.js"></script>
   <script defer src="src/ui/flowDiagram.js"></script>
+  <script defer src="src/ui/itemPlanner.js"></script>
   <script defer src="src/ui/render.js"></script>
   <script defer src="src/app.js"></script>
 </body>

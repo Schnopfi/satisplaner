@@ -5,8 +5,12 @@
   const calc = root.SatisPlaner.calc;
   const flowDiagram = root.SatisPlaner.flowDiagram;
 
+  function ui() {
+    return root.SatisPlaner.uiHelpers;
+  }
+
   function esc(str) {
-    return String(str)
+    return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -17,6 +21,11 @@
     if (!Number.isFinite(val)) return '0';
     const d = maxDec !== undefined ? maxDec : (Math.abs(val) >= 100 ? 1 : 2);
     return val.toLocaleString('de-DE', { maximumFractionDigits: d });
+  }
+
+  function fmtInt(val) {
+    if (!Number.isFinite(val)) return '0';
+    return Math.round(val).toLocaleString('de-DE');
   }
 
   function fmtMW(mw) {
@@ -40,14 +49,22 @@
     return `${fmt(minutes, 1)} ${t.kpiMin}`;
   }
 
+  function setTextIf(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
   function renderHeader(state, t) {
-    document.getElementById('brandTitle').textContent = t.appTitle;
-    document.getElementById('brandSubtitle').textContent = t.appSubtitle;
-    document.getElementById('navPowerLabel').textContent = t.navPower;
-    document.getElementById('navItemsLabel').textContent = t.navItems;
-    document.getElementById('step2Pill').textContent = t.step2Badge;
-    document.getElementById('copyBlueprintBtn').textContent = t.copyBlueprint;
-    document.getElementById('resetBtn').textContent = t.resetBtn;
+    setTextIf('brandTitle', t.appTitle);
+    setTextIf('brandSubtitle', t.appSubtitle);
+    setTextIf('navPowerLabel', t.navPower);
+    setTextIf('navItemsLabel', t.navItems);
+    setTextIf('step2Pill', t.step2Badge);
+    setTextIf('copyBlueprintLabel', t.copyBlueprint);
+    setTextIf('resetBtnLabel', t.resetBtn);
+    setTextIf('shareLinkLabel', t.shareLink);
+    setTextIf('exportJsonLabel', t.exportJson);
+    setTextIf('importJsonLabel', t.importJson);
 
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === state.view);
@@ -57,15 +74,20 @@
     });
 
     const presetSelect = document.getElementById('presetSelect');
-    const presets = root.SatisPlaner.PRESETS || [];
-    presetSelect.innerHTML = `<option value="">${esc(t.presetPlaceholder)}</option>` +
-      presets.map((p) => `<option value="${esc(p.id)}">${esc(t.presets[p.id] || p.id)}</option>`).join('');
+    if (presetSelect) {
+      const presets = root.SatisPlaner.PRESETS || [];
+      presetSelect.innerHTML = `<option value="">${esc(t.presetPlaceholder)}</option>` +
+        presets.map((p) => `<option value="${esc(p.id)}">${esc((t.presets && t.presets[p.id]) || p.id)}</option>`).join('');
+    }
   }
 
   function renderPowerTypeBar(state, t) {
-    document.getElementById('typeTabNuclear').innerHTML = `<span>☢</span> ${esc(t.powerTypeNuclear)}`;
-    document.getElementById('typeTabFuel').innerHTML = `<span>🛢</span> ${esc(t.powerTypeFuel)}`;
-    document.getElementById('typeTabCoal').innerHTML = `<span>⛏</span> ${esc(t.powerTypeCoal)}`;
+    const nEl = document.getElementById('typeTabNuclear');
+    const fEl = document.getElementById('typeTabFuel');
+    const cEl = document.getElementById('typeTabCoal');
+    if (nEl) nEl.innerHTML = `<span>☢</span> ${esc(t.powerTypeNuclear)}`;
+    if (fEl) fEl.innerHTML = `<span>🛢</span> ${esc(t.powerTypeFuel)}`;
+    if (cEl) cEl.innerHTML = `<span>⛏</span> ${esc(t.powerTypeCoal)}`;
 
     document.querySelectorAll('.type-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.type === state.powerType);
@@ -79,8 +101,8 @@
     const unit = isFluid ? t.unitM3Min : t.unitPerMin;
     const nodeTitleBase = type === 'fuel' ? t.nodeOil : type === 'coal' ? t.nodeCoal : t.nodeUranium;
 
-    document.getElementById('nodesHeading').textContent = t.nodesHeading;
-    document.getElementById('addNodeBtn').textContent = t.addNode;
+    setTextIf('nodesHeading', t.nodesHeading);
+    setTextIf('addNodeBtn', t.addNode);
 
     const listEl = document.getElementById('nodesList');
     if (!nodes.length) {
@@ -175,9 +197,10 @@
   }
 
   function renderRecipesPanel(state, t) {
-    document.getElementById('recipesHeading').textContent = t.recipesHeading;
+    setTextIf('recipesHeading', t.recipesHeading);
     const body = document.getElementById('recipesBody');
     const opt = state.options;
+    const h = ui();
 
     let html = '<div class="recipe-group">';
 
@@ -268,6 +291,12 @@
       </div>
     `;
 
+    // New Overclock Mode & Global Logistics controls
+    if (h) {
+      html += h.renderClockModeControls(opt, 'power', t);
+      html += h.renderLogisticsControls(state, t);
+    }
+
     html += '</div>';
     body.innerHTML = html;
   }
@@ -275,6 +304,12 @@
   function renderKpis(result, t) {
     const kpiEl = document.getElementById('kpiGrid');
     const netRatio = result.grossMW > 0 ? (result.netMW / result.grossMW) * 100 : 0;
+    const avgSelf = result.avgMW !== undefined ? result.avgMW : result.selfPowerMW;
+    const peakSelf = result.peakMW !== undefined ? result.peakMW : result.selfPowerMW;
+    const hasPeakSpike = peakSelf > avgSelf + 0.5;
+    const batteries = result.recommendedBatteries || 0;
+    const sinkPoints = result.sinkPointsPerMin || 0;
+    const totalLoops = result.totalSomersloops || 0;
 
     let wasteTitle = t.kpiWaste;
     let wasteVal = t.kpiZeroWaste;
@@ -293,7 +328,8 @@
     } else if (sunkEntries.length) {
       const [item, val] = sunkEntries[0];
       wasteVal = t.kpiZeroWaste;
-      wasteSub = `${t.kpiSunk}: ${fmt(val, 2)} ${t.items[item] || item}/min`;
+      wasteSub = `${t.kpiSunk}: ${fmt(val, 2)} ${t.items[item] || item}/min` +
+        (sinkPoints > 0 ? ` • <strong class="mono text-warn">${fmtInt(sinkPoints)} ${esc(t.sinkPointsShort)}</strong>` : '');
       wasteClass = 'green';
     } else if (bpEntries.length) {
       wasteVal = bpEntries.map(([k, v]) => `${fmt(v, 0)} ${t.items[k] || k}`).join(' • ');
@@ -321,22 +357,31 @@
       <div class="kpi-card gold">
         <div class="kpi-label">${esc(t.kpiGross)}</div>
         <div class="kpi-value">${esc(fmtMW(result.grossMW))}</div>
-        <div class="kpi-sub">${esc(t.kpiSelfUse)}: -${esc(fmtMW(result.selfPowerMW))}</div>
+        <div class="kpi-sub">
+          ${esc(t.kpiSelfUse)}: -${esc(fmtMW(result.selfPowerMW))}
+          ${hasPeakSpike ? `<br/><span class="text-warn mono">${esc(t.peakMW)}: -${esc(fmtMW(peakSelf))}</span>` : ''}
+        </div>
       </div>
       <div class="kpi-card green">
         <div class="kpi-label">${esc(t.kpiNet)}</div>
         <div class="kpi-value">${esc(fmtMW(result.netMW))}</div>
-        <div class="kpi-sub">${fmt(netRatio, 1)}% Effizienz • ${result.totalBuildings} ${esc(t.kpiBuildings)}</div>
+        <div class="kpi-sub">
+          ${fmt(netRatio, 1)}% Effizienz • ${result.totalBuildings} ${esc(t.kpiBuildings)}
+          ${batteries > 0 ? `<br/><span class="text-cyan">${esc(t.batteriesHint.replace('{count}', batteries).replace('{mw}', fmtMW(Math.max(0, peakSelf - avgSelf))))}</span>` : ''}
+        </div>
       </div>
       <div class="kpi-card orange">
         <div class="kpi-label">${esc(t.kpiPlants)} (${esc(plantLabel)})</div>
         <div class="kpi-value">${result.plants.totalCount}×</div>
-        <div class="kpi-sub">${esc(plantSub)} • ${result.totalShards} Shards</div>
+        <div class="kpi-sub">
+          ${esc(plantSub)} • ${result.totalShards} Shards
+          ${totalLoops > 0 ? ` • <span class="text-purple">${totalLoops} Loops</span>` : ''}
+        </div>
       </div>
       <div class="kpi-card ${wasteClass}">
         <div class="kpi-label">${esc(wasteTitle)}</div>
         <div class="kpi-value" style="font-size: ${wasteVal.length > 18 ? '16px' : '22px'};">${esc(wasteVal)}</div>
-        <div class="kpi-sub">${esc(wasteSub)}</div>
+        <div class="kpi-sub">${wasteSub}</div>
       </div>
     `;
   }
@@ -347,7 +392,9 @@
       { id: 'resources', label: t.tabResources },
       { id: 'machines', label: t.tabMachines },
       { id: 'flow', label: t.tabFlow },
-      { id: 'compare', label: t.tabCompare }
+      { id: 'compare', label: t.tabCompare },
+      { id: 'costs', label: t.tabCosts },
+      { id: 'checklist', label: t.tabChecklist }
     ];
     tabsEl.innerHTML = tabs.map((tab) =>
       `<button type="button" class="res-tab ${state.resultTab === tab.id ? 'active' : ''}" data-action="res-tab" data-tab="${tab.id}">${esc(tab.label)}</button>`
@@ -355,6 +402,9 @@
   }
 
   function renderResourcesTab(state, result, t) {
+    const h = ui();
+    const logistics = state.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' };
+    const mapUsage = result.resourceMapUsage || {};
     const expand = !!state.options.expandRaw;
     let displayItems = {};
     let expansion = null;
@@ -366,7 +416,6 @@
       displayItems = { ...result.supplies };
     }
 
-    // Add primary resource & net water to display list (merge any sub-factory water demand!)
     const extraWater = expand && displayItems.water ? displayItems.water : 0;
     if (expand && displayItems.water) {
       delete displayItems.water;
@@ -445,6 +494,8 @@
             <tr>
               <th>${esc(t.colItem)}</th>
               <th class="num-col">${esc(t.colRate)}</th>
+              <th>${esc(t.colLogistics)}</th>
+              <th style="min-width: 170px;">${esc(t.colMapLimit)}</th>
               <th>${esc(t.colCategory)}</th>
               <th>${esc(t.colNotes)}</th>
             </tr>
@@ -452,10 +503,13 @@
           <tbody>
             ${rows.map((r) => {
               const unit = gd.FLUIDS.has(r.item) ? 'm³/min' : '/min';
+              const showLimit = r.category === 'raw';
               return `
                 <tr>
                   <td><strong>${esc(t.items[r.item] || r.item)}</strong></td>
                   <td class="num-col">${fmt(r.rate, 2)} ${unit}</td>
+                  <td>${h ? h.renderBeltPipeBadge(r.item, r.rate, logistics) : '—'}</td>
+                  <td>${showLimit && h ? h.renderMapLimitBar(r.item, r.rate, mapUsage, t) : '<span class="text-muted">—</span>'}</td>
                   <td><span class="badge ${r.category}">${esc(catLabel[r.category] || r.category)}</span></td>
                   <td class="text-muted" style="font-size: 12px;">${esc(r.note)}</td>
                 </tr>
@@ -493,6 +547,7 @@
           `).join('')}
           ${sunkEntries.map(([k, v]) => `
             <div class="stat-row"><span>${esc(t.items[k] || k)} (${esc(t.catSunk)})</span><strong class="mono text-pos">${fmt(v, 2)}/min</strong></div>
+            ${result.sinkPointsPerMin > 0 ? `<div class="stat-row"><span>${esc(t.sinkPointsLabel)}</span><strong class="mono text-warn">${fmtInt(result.sinkPointsPerMin)}</strong></div>` : ''}
             <div class="hint-note">${esc(t.wasteSinkNote)}</div>
           `).join('')}
           ${bpEntries.map(([k, v]) => `
@@ -542,36 +597,54 @@
     return html;
   }
 
-  function renderMachinesTab(result, t) {
+  function renderMachinesTab(state, result, t) {
+    const h = ui();
+    const logistics = state.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' };
+    const overrides = state.overrides || {};
     const rows = [];
 
-    // Extractors row
     if (result.nodeSummary.count > 0) {
       const bKey = result.powerType === 'fuel' ? 'oil_extractor' : 'miner';
       rows.push({
+        id: null,
         label: t.buildings[bKey] || bKey,
         sub: result.nodeSummary.details.map((d) => `${t.purityImpure === 'Unrein' ? (d.purity === 'pure' ? 'Rein' : d.purity === 'impure' ? 'Unrein' : 'Normal') : d.purity} ${d.clock}%`).join(', '),
         count: result.nodeSummary.count,
         exact: result.nodeSummary.count,
         guide: `${result.nodeSummary.count}× Nodes`,
         power: -result.nodeSummary.totalPower,
+        peakPower: -result.nodeSummary.totalPower,
         shards: result.nodeSummary.totalShards,
-        isGenerator: false
+        somersloops: 0,
+        outItem: result.inputItem,
+        outRate: result.totalInput,
+        isGenerator: false,
+        isOverridden: false
       });
     }
 
     for (const s of result.steps) {
       const bLabel = t.buildings[s.building] || s.building;
       const itemLabel = t.recipes[s.labelKey] || t.items[s.labelKey] || t.buildings[s.labelKey] || t.items[s.id] || t.buildings[s.id] || s.id;
+      const outEntry = Object.entries(s.outputs || {})[0];
+      const guide = s.clockSummary || fmtGuide({ full: s.fullCount, partial: s.partialCount, lastClock: s.lastClock, total: s.totalCount }, s.baseClock);
+      const peakP = s.peakPower !== undefined ? s.peakPower : (s.peakPowerMW !== undefined ? s.peakPowerMW : s.totalPower);
+      const totalLoops = s.totalSomersloops !== undefined ? s.totalSomersloops : (s.somersloops || 0);
       rows.push({
+        id: s.id,
         label: bLabel,
         sub: itemLabel,
         count: s.totalCount,
         exact: s.exactCount,
-        guide: fmtGuide({ full: s.fullCount, partial: s.partialCount, lastClock: s.lastClock, total: s.totalCount }, s.baseClock),
+        guide,
         power: s.isGenerator ? s.totalPower : -s.totalPower,
+        peakPower: s.isGenerator ? peakP : -peakP,
         shards: s.shards,
-        isGenerator: s.isGenerator
+        somersloops: totalLoops,
+        outItem: outEntry ? outEntry[0] : null,
+        outRate: outEntry ? outEntry[1] : 0,
+        isGenerator: s.isGenerator,
+        isOverridden: !!(s.hasOverride || overrides[s.id])
       });
     }
 
@@ -583,21 +656,35 @@
               <th>${esc(t.colBuilding)}</th>
               <th class="num-col">${esc(t.colCount)}</th>
               <th>${esc(t.colBuildGuide)}</th>
-              <th class="num-col">${esc(t.colPower)}</th>
+              <th>${esc(t.colLogistics)}</th>
+              <th class="num-col">${esc(t.colPeakPower)}</th>
               <th class="num-col">${esc(t.colShards)}</th>
+              <th class="num-col">${esc(t.colSomersloops)}</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             ${rows.map((r) => `
-              <tr>
+              <tr class="${r.isOverridden ? 'row-override' : ''}">
                 <td>
-                  <strong>${esc(r.label)}</strong>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong>${esc(r.label)}</strong>
+                    ${r.isOverridden ? `<span class="badge waste">${esc(t.graphOverride)}</span>` : ''}
+                  </div>
                   <div class="text-muted" style="font-size: 11px;">${esc(r.sub)}</div>
                 </td>
                 <td class="num-col">${r.count}× <span class="text-muted">(${fmt(r.exact, 2)})</span></td>
                 <td class="mono" style="font-size: 12px;">${esc(r.guide)}</td>
-                <td class="num-col ${r.isGenerator ? 'text-pos' : 'text-neg'}">${r.isGenerator ? '+' : ''}${fmt(r.power, 1)} MW</td>
+                <td>${r.outItem && h ? h.renderBeltPipeBadge(r.outItem, r.outRate, logistics) : '<span class="text-muted">—</span>'}</td>
+                <td class="num-col ${r.isGenerator ? 'text-pos' : 'text-neg'}">
+                  ${r.isGenerator ? '+' : ''}${fmt(r.power, 1)} MW
+                  ${!r.isGenerator && Math.abs(r.peakPower) > Math.abs(r.power) + 0.1 ? `<div class="text-muted" style="font-size:10px;">Peak ${fmt(r.peakPower, 1)}</div>` : ''}
+                </td>
                 <td class="num-col">${r.shards || 0}</td>
+                <td class="num-col ${r.somersloops > 0 ? 'text-purple' : 'text-muted'}">${r.somersloops || 0}</td>
+                <td class="num-col">
+                  ${r.isOverridden && r.id ? `<button type="button" class="btn btn-sm btn-danger" title="${esc(t.graphResetOverride)}" data-action="reset-override" data-id="${esc(r.id)}">↺</button>` : ''}
+                </td>
               </tr>
             `).join('')}
           </tbody>
@@ -656,26 +743,25 @@
     `;
   }
 
-  function renderStep2(t) {
-    document.getElementById('step2Title').textContent = t.step2Title;
-    document.getElementById('step2Desc').textContent = t.step2Desc;
-    document.getElementById('step2List').innerHTML = t.step2Features.map((f) => `<li>${esc(f)}</li>`).join('');
-    document.getElementById('backToPowerBtn').textContent = t.backToPower;
-  }
-
-  function render(state, result) {
+  function render(state, powerResult, itemResult) {
     const t = root.SatisPlaner.i18n[state.lang] || root.SatisPlaner.i18n.de;
+    const h = ui();
 
     renderHeader(state, t);
-    renderStep2(t);
 
     const powerView = document.getElementById('powerPlannerView');
     const itemsView = document.getElementById('itemPlannerView');
-    powerView.classList.toggle('hidden', state.view !== 'power');
-    itemsView.classList.toggle('hidden', state.view !== 'items');
+    if (powerView) powerView.classList.toggle('hidden', state.view !== 'power');
+    if (itemsView) itemsView.classList.toggle('hidden', state.view !== 'items');
 
-    if (state.view !== 'power') return;
+    if (state.view === 'items') {
+      if (root.SatisPlaner.itemPlanner && typeof root.SatisPlaner.itemPlanner.render === 'function') {
+        root.SatisPlaner.itemPlanner.render(state, itemResult, powerResult);
+      }
+      return;
+    }
 
+    const result = powerResult;
     renderPowerTypeBar(state, t);
     renderNodesPanel(state, result, t);
     renderRecipesPanel(state, t);
@@ -689,11 +775,20 @@
     }
 
     if (state.resultTab === 'machines') {
-      bodyEl.innerHTML = renderMachinesTab(result, t);
+      bodyEl.innerHTML = renderMachinesTab(state, result, t);
     } else if (state.resultTab === 'flow') {
-      bodyEl.innerHTML = flowDiagram.renderFlowDiagram(result, state.lang, t);
+      if (result.graphModel && root.SatisPlaner.graphCanvas && typeof root.SatisPlaner.graphCanvas.mount === 'function' && h) {
+        bodyEl.innerHTML = `<div id="powerGraphContainer" class="graph-mount"></div>`;
+        h.mountGraph(document.getElementById('powerGraphContainer'), result.graphModel, state, t);
+      } else if (flowDiagram && typeof flowDiagram.renderFlowDiagram === 'function') {
+        bodyEl.innerHTML = flowDiagram.renderFlowDiagram(result, state.lang, t);
+      }
     } else if (state.resultTab === 'compare') {
       bodyEl.innerHTML = renderCompareTab(state, result, t);
+    } else if (state.resultTab === 'costs') {
+      bodyEl.innerHTML = h ? h.renderCostsTab(result.constructionCosts, t) : '';
+    } else if (state.resultTab === 'checklist') {
+      bodyEl.innerHTML = h ? h.renderChecklistTab(state, result.graphModel, 'power', t) : '';
     } else {
       bodyEl.innerHTML = renderResourcesTab(state, result, t);
     }
@@ -703,6 +798,7 @@
   root.SatisPlaner.render = {
     render,
     fmt,
+    fmtInt,
     fmtMW,
     fmtGuide
   };
