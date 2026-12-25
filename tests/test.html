@@ -2,7 +2,8 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <title>SatisPlaner — Calculation Engine Tests</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23121821'/%3E%3Cpath d='M16 4l10 6v12l-10 6L6 22V10z' fill='%23fa9549'/%3E%3C/svg%3E" />
+  <title>SatisPlaner v2 — Calculation Engine Tests</title>
   <style>
     body {
       font-family: Consolas, 'JetBrains Mono', monospace;
@@ -10,147 +11,578 @@
       color: #eef2f6;
       margin: 24px;
     }
-    h1 { color: #fa9549; margin-bottom: 6px; }
-    .summary { font-size: 16px; margin-bottom: 18px; padding: 12px; border-radius: 8px; border: 1px solid #273244; }
+    h1 { color: #fa9549; margin-bottom: 6px; font-size: 22px; }
+    h2 { color: #7dd3fc; font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; margin: 22px 0 8px; border-bottom: 1px solid #273244; padding-bottom: 4px; }
+    .summary { font-size: 16px; margin-bottom: 18px; padding: 12px 14px; border-radius: 8px; border: 1px solid #273244; font-weight: 700; }
     .summary.ok { background: rgba(74, 222, 128, 0.12); border-color: #4ade80; color: #4ade80; }
     .summary.fail { background: rgba(248, 113, 113, 0.12); border-color: #f87171; color: #f87171; }
-    .test { padding: 10px 12px; margin-bottom: 8px; border-radius: 6px; border: 1px solid #273244; background: #121821; }
+    .test { padding: 8px 12px; margin-bottom: 6px; border-radius: 6px; border: 1px solid #273244; background: #121821; font-size: 13px; }
+    .test.is-fail { border-color: rgba(248, 113, 113, 0.6); background: rgba(248, 113, 113, 0.08); }
     .pass { color: #4ade80; font-weight: 700; }
     .fail { color: #f87171; font-weight: 700; }
-    .detail { color: #a1b0c4; font-size: 12px; margin-top: 4px; }
+    .detail { color: #a1b0c4; font-size: 12px; margin-top: 3px; }
+    .meta { color: #94a3b8; font-size: 12px; margin-bottom: 14px; }
   </style>
 </head>
 <body>
-  <h1>SatisPlaner Unit Tests (Satisfactory 1.0)</h1>
+  <h1>SatisPlaner v2 Unit Tests (Satisfactory 1.0)</h1>
+  <div id="meta" class="meta">Testing gameData, itemRecipes, powerCalculator, and itemCalculator</div>
   <div id="summary" class="summary">Running...</div>
   <div id="results"></div>
 
   <script src="../src/data/gameData.js"></script>
+  <script src="../src/data/itemRecipes.js"></script>
   <script src="../src/engine/powerCalculator.js"></script>
+  <script src="../src/engine/itemCalculator.js"></script>
   <script>
     (function () {
-      const calc = window.SatisPlaner.calc;
       const results = [];
+      let currentGroup = 'General';
+
+      function group(name) {
+        currentGroup = name;
+      }
+
+      function assert(name, condition, actual, expected) {
+        results.push({
+          group: currentGroup,
+          name,
+          ok: Boolean(condition),
+          actual: actual === undefined ? String(condition) : actual,
+          expected: expected === undefined ? 'true' : expected,
+          tol: '-'
+        });
+      }
 
       function assertClose(name, actual, expected, tol = 1e-4) {
         const diff = Math.abs(actual - expected);
-        const ok = Number.isFinite(actual) && diff <= tol;
-        results.push({ name, ok, actual, expected, tol });
+        const ok = typeof actual === 'number' && Number.isFinite(actual) && diff <= tol;
+        results.push({ group: currentGroup, name, ok, actual, expected, tol });
       }
 
       function assertEq(name, actual, expected) {
-        results.push({ name, ok: actual === expected, actual, expected, tol: 0 });
+        results.push({ group: currentGroup, name, ok: actual === expected, actual, expected, tol: 0 });
       }
 
-      // Test 1: 1 Normal Uranium Mk.3 @ 250% (600/min), Standard + Standard
-      const t1 = calc.calculateNuclear({
-        nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
-        uraniumCellRecipe: 'std',
-        uraniumRodRecipe: 'std',
-        wasteStrategy: 'store',
-        genClock: 100
+      function assertFinitePositive(name, val, allowZero = false) {
+        const ok = typeof val === 'number' && Number.isFinite(val) && (allowZero ? val >= 0 : val > 0);
+        results.push({ group: currentGroup, name, ok, actual: val, expected: allowZero ? 'finite >= 0' : 'finite > 0', tol: '-' });
+      }
+
+      function validateGraphModel(prefix, gm) {
+        assert(`${prefix} graphModel exists`, !!gm && typeof gm === 'object', typeof gm, 'object');
+        if (!gm || typeof gm !== 'object') return;
+        assert(`${prefix} graphModel.graphId is string`, typeof gm.graphId === 'string' && gm.graphId.length > 0, gm.graphId, 'non-empty string');
+        assert(`${prefix} graphModel.nodes is non-empty array`, Array.isArray(gm.nodes) && gm.nodes.length > 0, gm.nodes && gm.nodes.length, '> 0');
+        assert(`${prefix} graphModel.edges is array`, Array.isArray(gm.edges), Array.isArray(gm.edges), 'array');
+
+        const nodeIds = new Set();
+        let dupNodes = 0;
+        let badNodes = 0;
+        for (const n of gm.nodes || []) {
+          if (!n || typeof n.id !== 'string' || !n.id) badNodes++;
+          if (nodeIds.has(n.id)) dupNodes++;
+          nodeIds.add(n.id);
+          if (!Number.isFinite(n.powerMW) || !Number.isFinite(n.exactCount)) badNodes++;
+        }
+        assertEq(`${prefix} graphModel nodes have unique valid IDs & finite metrics`, dupNodes + badNodes, 0);
+
+        let danglingEdges = 0;
+        let badEdgeRates = 0;
+        for (const e of gm.edges || []) {
+          if (!e || !nodeIds.has(e.from) || !nodeIds.has(e.to)) danglingEdges++;
+          if (!Number.isFinite(e.rate) || e.rate < 0) badEdgeRates++;
+        }
+        assertEq(`${prefix} graphModel edges have valid from/to node refs`, danglingEdges, 0);
+        assertEq(`${prefix} graphModel edges have finite non-negative rates`, badEdgeRates, 0);
+      }
+
+      function safeRun(groupName, fn) {
+        group(groupName);
+        try {
+          fn();
+        } catch (err) {
+          results.push({
+            group: groupName,
+            name: `${groupName} threw unexpected exception`,
+            ok: false,
+            actual: err && err.stack ? err.message : String(err),
+            expected: 'no exception',
+            tol: '-'
+          });
+        }
+      }
+
+      const SP = window.SatisPlaner || {};
+      const gd = SP.gameData;
+      const calc = SP.calc;
+      const ir = SP.itemRecipes;
+      const itemCalc = SP.itemCalc;
+
+      // ============================================================
+      // 1. V1 BACKWARDS-COMPATIBILITY TESTS (41 original assertions)
+      // ============================================================
+      safeRun('V1 Power Calculator (Legacy Parity — 41 Assertions)', () => {
+        // Test 1: 1 Normal Uranium Mk.3 @ 250% (600/min), Standard + Standard
+        const t1 = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'store',
+          genClock: 100
+        });
+        assertClose('T1 Uranium Input (600/min)', t1.totalInput, 600);
+        assertClose('T1 Encased Uranium Cells (300/min)', t1.metrics.uraniumCells, 300);
+        assertClose('T1 Uranium Fuel Rods (6/min)', t1.metrics.uraniumRods, 6);
+        assertClose('T1 Reactors @ 100% (30)', t1.plants.exactCount, 30);
+        assertClose('T1 Gross Power (75,000 MW)', t1.grossMW, 75000);
+        assertClose('T1 Uranium Waste (300/min)', t1.waste.uranium_waste, 300);
+        assertClose('T1 Water Total (7,200 reactor + 360 sulfuric = 7,560 m³/min)', t1.water.net, 7560);
+        assertClose('T1 Reactor Water Only (7,200 m³/min = 60 Extractors)', t1.plants.exactCount * 240, 7200);
+        assertClose('T1 Net Sulfuric Acid (360 m³/min after 120 recycled)', t1.metrics.netSulfuricAcid, 360);
+
+        // Test 2: Max Map Uranium (2 Normal + 3 Impure @ Mk.3 250% = 2,100/min), Infused + Fuel Unit
+        const t2 = calc.calculateNuclear({
+          nodes: [
+            { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
+            { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' }
+          ],
+          uraniumCellRecipe: 'alt',
+          uraniumRodRecipe: 'alt',
+          wasteStrategy: 'store',
+          genClock: 100
+        });
+        assertClose('T2 Max Map Input (2,100/min)', t2.totalInput, 2100);
+        assertClose('T2 Infused Uranium Cells (1,680/min)', t2.metrics.uraniumCells, 1680);
+        assertClose('T2 Uranium Fuel Units (50.4/min)', t2.metrics.uraniumRods, 50.4);
+        assertClose('T2 Reactors (252)', t2.plants.exactCount, 252);
+        assertClose('T2 Gross Power (630,000 MW)', t2.grossMW, 630000);
+        assertClose('T2 Uranium Waste (2,520/min)', t2.waste.uranium_waste, 2520);
+
+        // Test 3: Plutonium Standard Recycle & Burn (200 Uranium/min std/std -> 100 waste -> 0.5 Pu rods -> 5 Pu reactors)
+        const t3exact = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: (200 / 240) * 100, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'burn',
+          plutoniumCellRecipe: 'std',
+          plutoniumRodRecipe: 'std',
+          genClock: 100
+        });
+        assertClose('T3 Uranium Input (200/min)', t3exact.totalInput, 200, 1e-3);
+        assertClose('T3 Uranium Waste Input to Recycling (100/min)', t3exact.metrics.uraniumWaste, 100, 1e-3);
+        assertClose('T3 Plutonium Fuel Rods (0.5/min)', t3exact.metrics.plutoniumRods, 0.5, 1e-3);
+        assertClose('T3 Plutonium Reactors (5)', t3exact.plants.breakdown.plutonium, 5, 1e-3);
+        assertClose('T3 Combined Gross MW (25,000 + 12,500 = 37,500 MW)', t3exact.grossMW, 37500, 1e-1);
+        assertClose('T3 Plutonium Waste (5/min)', t3exact.waste.plutonium_waste, 5, 1e-3);
+
+        // Test 4: Ficsonium Loop (400 uranium/min std/std -> 200 U waste -> 10 Pu waste -> 10 Ficsonium -> 5 Rods -> 5 Reactors)
+        const t4 = calc.calculateNuclear({
+          nodes: [
+            { purity: 'normal', miner: 'mk3', clock: 100, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk3', clock: 100, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk1', clock: 100, belt: 'mk6' },
+            { purity: 'impure', miner: 'mk1', clock: (10 / 30) * 100, belt: 'mk6' }
+          ],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'ficsonium',
+          plutoniumCellRecipe: 'std',
+          plutoniumRodRecipe: 'std',
+          genClock: 100
+        });
+        assertClose('T4 Uranium Input (400/min)', t4.totalInput, 400, 1e-3);
+        assertClose('T4 Plutonium Waste into Ficsonium (10/min)', t4.metrics.plutoniumWaste, 10, 1e-3);
+        assertClose('T4 Ficsonium Fuel Rods (5/min)', t4.metrics.ficsoniumRods, 5, 1e-3);
+        assertClose('T4 Ficsonium Reactors (5)', t4.plants.breakdown.ficsonium, 5, 1e-3);
+        assertClose('T4 Zero Final Waste', (t4.waste.uranium_waste || 0) + (t4.waste.plutonium_waste || 0), 0);
+        assertClose('T4 Net DMR (200 - 100 recycled = 100 m³/min)', t4.metrics.netDmr, 100, 1e-3);
+        assertClose('T4 Gross MW (50,000 + 25,000 + 12,500 = 87,500 MW)', t4.grossMW, 87500, 1e-1);
+
+        // Test 5: Oil Nitro Rocket Fuel (300 m³/min Crude -> 1,200 Rocket Fuel + 200 Compacted Coal -> 288 gens = 72,000 MW)
+        const t5 = calc.calculateFuel({
+          nodes: [{ purity: 'pure', clock: 125, pipe: 'mk2' }],
+          fuelPath: 'rocket_nitro',
+          genClock: 100
+        });
+        assertClose('T5 Crude Oil Input (300 m³/min)', t5.totalInput, 300);
+        assertClose('T5 Rocket Fuel Output (1,200 m³/min)', t5.finalFuelAmount, 1200);
+        assertClose('T5 Compacted Coal Byproduct (200/min)', t5.byproducts.compacted_coal, 200);
+        assertClose('T5 Fuel Generators (288)', t5.plants.exactCount, 288);
+        assertClose('T5 Gross Power (72,000 MW)', t5.grossMW, 72000);
+
+        // Test 6: Coal Standard (120/min -> 8 generators = 600 MW, 360 m³/min water = 3 Extractors)
+        const t6 = calc.calculateCoal({
+          nodes: [{ purity: 'normal', miner: 'mk2', clock: 100, belt: 'mk2' }],
+          coalPath: 'coal_std',
+          genClock: 100
+        });
+        assertClose('T6 Coal Input (120/min)', t6.totalInput, 120);
+        assertClose('T6 Coal Generators (8)', t6.plants.exactCount, 8);
+        assertClose('T6 Gross Power (600 MW)', t6.grossMW, 600);
+        assertClose('T6 Water (360 m³/min)', t6.water.net, 360);
+        assertClose('T6 Water Extractors (3)', t6.water.extractorsExact, 3);
+
+        // Test 7: Belt Cap Warning (Pure Node + Mk.3 @ 250% = 1,200 raw, Mk.5 Belt caps to 780)
+        const t7 = calc.calculateNodes([{ purity: 'pure', miner: 'mk3', clock: 250, belt: 'mk5' }], 'nuclear');
+        assertClose('T7 Raw Rate (1,200/min)', t7.rawTotal, 1200);
+        assertClose('T7 Effective Rate Capped (780/min)', t7.effectiveTotal, 780);
+        assertEq('T7 isCapped === true', t7.anyCapped, true);
       });
-      assertClose('T1 Uranium Input (600/min)', t1.totalInput, 600);
-      assertClose('T1 Encased Uranium Cells (300/min)', t1.metrics.uraniumCells, 300);
-      assertClose('T1 Uranium Fuel Rods (6/min)', t1.metrics.uraniumRods, 6);
-      assertClose('T1 Reactors @ 100% (30)', t1.plants.exactCount, 30);
-      assertClose('T1 Gross Power (75,000 MW)', t1.grossMW, 75000);
-      assertClose('T1 Uranium Waste (300/min)', t1.waste.uranium_waste, 300);
-      assertClose('T1 Water Total (7,200 reactor + 360 sulfuric = 7,560 m³/min)', t1.water.net, 7560);
-      assertClose('T1 Reactor Water Only (7,200 m³/min = 60 Extractors)', t1.plants.exactCount * 240, 7200);
-      assertClose('T1 Net Sulfuric Acid (360 m³/min after 120 recycled)', t1.metrics.netSulfuricAcid, 360);
 
-      // Test 2: Max Map Uranium (2 Normal + 3 Impure @ Mk.3 250% = 2,100/min), Infused + Fuel Unit
-      const t2 = calc.calculateNuclear({
-        nodes: [
-          { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
-          { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
-          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
-          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
-          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' }
-        ],
-        uraniumCellRecipe: 'alt',
-        uraniumRodRecipe: 'alt',
-        wasteStrategy: 'store',
-        genClock: 100
+      // ============================================================
+      // 2. V2 GAMEDATA — CONSTANTS, CLOCKING, SOMERSLOOPS, COSTS
+      // ============================================================
+      safeRun('V2 gameData Constants & solveClocking / Somersloops', () => {
+        assert('SOMERSLOOP_SLOTS exists (manufacturer=4, constructor=1)', gd.SOMERSLOOP_SLOTS && gd.SOMERSLOOP_SLOTS.manufacturer === 4 && gd.SOMERSLOOP_SLOTS.constructor === 1, JSON.stringify(gd.SOMERSLOOP_SLOTS), 'manufacturer:4, constructor:1');
+        assert('WORLD_RESOURCE_LIMITS uranium === 2100', gd.WORLD_RESOURCE_LIMITS && gd.WORLD_RESOURCE_LIMITS.uranium === 2100, gd.WORLD_RESOURCE_LIMITS && gd.WORLD_RESOURCE_LIMITS.uranium, 2100);
+        assert('WORLD_RESOURCE_LIMITS has >= 12 resources', gd.WORLD_RESOURCE_LIMITS && Object.keys(gd.WORLD_RESOURCE_LIMITS).length >= 12, gd.WORLD_RESOURCE_LIMITS && Object.keys(gd.WORLD_RESOURCE_LIMITS).length, '>= 12');
+        assert('SINK_POINTS plutonium_fuel_rod === 153184', gd.SINK_POINTS && gd.SINK_POINTS.plutonium_fuel_rod === 153184, gd.SINK_POINTS && gd.SINK_POINTS.plutonium_fuel_rod, 153184);
+        assert('BUILDING_COSTS covers core buildings', gd.BUILDING_COSTS && gd.BUILDING_COSTS.manufacturer && gd.BUILDING_COSTS.nuclear_power_plant && gd.BUILDING_COSTS.refinery, !!gd.BUILDING_COSTS, 'present');
+
+        assert('solveClocking function exists', typeof gd.solveClocking === 'function', typeof gd.solveClocking, 'function');
+
+        // Standard mode: 3.5 machines @ 100%
+        const cStd = gd.solveClocking(3.5, 'standard', 100, 0, 4, false);
+        assertEq('solveClocking standard totalCount (4)', cStd.totalCount, 4);
+        assertEq('solveClocking standard fullCount (3)', cStd.fullCount, 3);
+        assertEq('solveClocking standard partialCount (1)', cStd.partialCount, 1);
+        assertClose('solveClocking standard lastClock (50%)', cStd.lastClock, 50, 1e-2);
+        assertClose('solveClocking standard outMult (1.0)', cStd.outMult, 1.0);
+        assertClose('solveClocking standard powerMult (1.0)', cStd.powerMult, 1.0);
+
+        // Optimal Balanced: 3.5 -> 4 machines evenly @ 87.5%, saves power vs standard
+        const cBal = gd.solveClocking(3.5, 'optimal_balanced', 100, 0, 4, false);
+        assertEq('solveClocking optimal_balanced totalCount (4)', cBal.totalCount, 4);
+        assertClose('solveClocking optimal_balanced clockPercent (87.5%)', cBal.clockPercent, 87.5, 1e-2);
+        const stdPow = (3 * gd.calcOverclockPower(100, 100)) + gd.calcOverclockPower(100, 50);
+        const balPow = 4 * gd.calcOverclockPower(100, cBal.clockPercent);
+        assert('solveClocking optimal_balanced saves power vs standard', balPow < stdPow, balPow.toFixed(3), `< ${stdPow.toFixed(3)}`);
+
+        // Optimal Compact: 3.5 -> ceil(3.5 / 2.5) = 2 machines @ 175% (<= 250%)
+        const cCmp = gd.solveClocking(3.5, 'optimal_compact', 100, 0, 4, false);
+        assertEq('solveClocking optimal_compact totalCount (2)', cCmp.totalCount, 2);
+        assertClose('solveClocking optimal_compact clockPercent (175%)', cCmp.clockPercent, 175, 1e-2);
+        assert('solveClocking optimal_compact <= 250%', cCmp.clockPercent <= 250.001, cCmp.clockPercent, '<= 250');
+        assert('solveClocking optimal_compact assigns shards (> 0)', cCmp.shards > 0, cCmp.shards, '> 0');
+
+        // Custom mode: 3.5 @ 200% -> 1.75 effective -> 2 machines
+        const cCust = gd.solveClocking(3.5, 'custom', 200, 0, 4, false);
+        assertClose('solveClocking custom exactCount (1.75)', cCust.exactCount, 1.75, 1e-3);
+        assertEq('solveClocking custom totalCount (2)', cCust.totalCount, 2);
+
+        // Somersloop partial: 2 of 4 slots -> outMult = 1.5, powerMult = 2.25
+        const cHalfLoop = gd.solveClocking(3, 'standard', 100, 2, 4, false);
+        assertClose('Somersloop 2/4 outMult (1.5)', cHalfLoop.outMult, 1.5);
+        assertClose('Somersloop 2/4 powerMult (2.25)', cHalfLoop.powerMult, 2.25);
+        assertClose('Somersloop 2/4 effectiveExact (2.0)', cHalfLoop.effectiveExact, 2.0, 1e-3);
+
+        // Somersloop full: 4 of 4 slots -> outMult = 2.0, powerMult = 4.0
+        const cFullLoop = gd.solveClocking(4, 'standard', 100, 4, 4, false);
+        assertClose('Somersloop 4/4 outMult (2.0)', cFullLoop.outMult, 2.0);
+        assertClose('Somersloop 4/4 powerMult (4.0)', cFullLoop.powerMult, 4.0);
+        assertClose('Somersloop 4/4 effectiveExact (2.0)', cFullLoop.effectiveExact, 2.0, 1e-3);
+
+        // Generator ignores Somersloops
+        const cGenLoop = gd.solveClocking(4, 'standard', 100, 4, 4, true);
+        assertClose('Generator ignores Somersloops (outMult = 1.0)', cGenLoop.outMult, 1.0);
+        assertClose('Generator ignores Somersloops (powerMult = 1.0)', cGenLoop.powerMult, 1.0);
       });
-      assertClose('T2 Max Map Input (2,100/min)', t2.totalInput, 2100);
-      assertClose('T2 Infused Uranium Cells (1,680/min)', t2.metrics.uraniumCells, 1680);
-      assertClose('T2 Uranium Fuel Units (50.4/min)', t2.metrics.uraniumRods, 50.4);
-      assertClose('T2 Reactors (252)', t2.plants.exactCount, 252);
-      assertClose('T2 Gross Power (630,000 MW)', t2.grossMW, 630000);
-      assertClose('T2 Uranium Waste (2,520/min)', t2.waste.uranium_waste, 2520);
 
-      // Test 3: Plutonium Standard Recycle & Burn (200 Uranium/min std/std -> 100 waste -> 0.5 Pu rods -> 5 Pu reactors)
-      const t3exact = calc.calculateNuclear({
-        nodes: [{ purity: 'normal', miner: 'mk3', clock: (200 / 240) * 100, belt: 'mk6' }],
-        uraniumCellRecipe: 'std',
-        uraniumRodRecipe: 'std',
-        wasteStrategy: 'burn',
-        plutoniumCellRecipe: 'std',
-        plutoniumRodRecipe: 'std',
-        genClock: 100
+      safeRun('V2 gameData calcConstructionCosts & calcBeltPipeCount', () => {
+        assert('calcConstructionCosts function exists', typeof gd.calcConstructionCosts === 'function', typeof gd.calcConstructionCosts, 'function');
+        const costs = gd.calcConstructionCosts(
+          [
+            { building: 'constructor', totalCount: 2 },
+            { building: 'nuclear_power_plant', totalCount: 1 }
+          ],
+          { count: 1, details: [{ building: 'miner', miner: 'mk3' }] }
+        );
+        assert('calcConstructionCosts returns non-empty object', costs && Object.keys(costs).length > 0, Object.keys(costs || {}).length, '> 0');
+        assert('calcConstructionCosts all values finite > 0', Object.values(costs || {}).every((v) => Number.isFinite(v) && v > 0), JSON.stringify(costs), 'all > 0');
+
+        assert('calcBeltPipeCount function exists', typeof gd.calcBeltPipeCount === 'function', typeof gd.calcBeltPipeCount, 'function');
+        // Belt mk1..mk6
+        const beltCaps = { mk1: 60, mk2: 120, mk3: 270, mk4: 480, mk5: 780, mk6: 1200 };
+        for (const [mk, cap] of Object.entries(beltCaps)) {
+          const r = gd.calcBeltPipeCount('iron_ore', cap + 1, mk, 'mk2');
+          assertEq(`calcBeltPipeCount belt ${mk} (${cap + 1}/min => 2 belts)`, r.count, 2);
+          assertEq(`calcBeltPipeCount belt ${mk} isFluid === false`, r.isFluid, false);
+        }
+        // Pipe mk1..mk2
+        const pipeMk1 = gd.calcBeltPipeCount('water', 650, 'mk6', 'mk1');
+        assertEq('calcBeltPipeCount pipe mk1 (650 m³ => 3 pipes)', pipeMk1.count, 3);
+        assertEq('calcBeltPipeCount pipe mk1 isFluid === true', pipeMk1.isFluid, true);
+        const pipeMk2 = gd.calcBeltPipeCount('water', 650, 'mk6', 'mk2');
+        assertEq('calcBeltPipeCount pipe mk2 (650 m³ => 2 pipes)', pipeMk2.count, 2);
+        assertEq('calcBeltPipeCount pipe mk2 isFluid === true', pipeMk2.isFluid, true);
       });
-      assertClose('T3 Uranium Input (200/min)', t3exact.totalInput, 200, 1e-3);
-      assertClose('T3 Uranium Waste Input to Recycling (100/min)', t3exact.metrics.uraniumWaste, 100, 1e-3);
-      assertClose('T3 Plutonium Fuel Rods (0.5/min)', t3exact.metrics.plutoniumRods, 0.5, 1e-3);
-      assertClose('T3 Plutonium Reactors (5)', t3exact.plants.breakdown.plutonium, 5, 1e-3);
-      assertClose('T3 Combined Gross MW (25,000 + 12,500 = 37,500 MW)', t3exact.grossMW, 37500, 1e-1);
-      assertClose('T3 Plutonium Waste (5/min)', t3exact.waste.plutonium_waste, 5, 1e-3);
 
-      // Test 4: Ficsonium Loop (400 uranium/min std/std -> 200 U waste -> 10 Pu waste -> 10 Ficsonium -> 5 Rods -> 5 Reactors)
-      const t4 = calc.calculateNuclear({
-        nodes: [
-          { purity: 'normal', miner: 'mk3', clock: 100, belt: 'mk6' }, // 240
-          { purity: 'impure', miner: 'mk3', clock: 100, belt: 'mk6' }, // 120
-          { purity: 'impure', miner: 'mk1', clock: 100, belt: 'mk6' }, // 30
-          { purity: 'impure', miner: 'mk1', clock: (10 / 30) * 100, belt: 'mk6' } // 10
-        ],
-        uraniumCellRecipe: 'std',
-        uraniumRodRecipe: 'std',
-        wasteStrategy: 'ficsonium',
-        plutoniumCellRecipe: 'std',
-        plutoniumRodRecipe: 'std',
-        genClock: 100
+      // ============================================================
+      // 3. V2 POWER CALCULATOR — GRAPHMODEL, PEAK MW, OVERRIDES
+      // ============================================================
+      safeRun('V2 powerCalculator Unified GraphModel, Costs, Limits & Overrides', () => {
+        const fic = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'ficsonium',
+          plutoniumCellRecipe: 'std',
+          plutoniumRodRecipe: 'std',
+          genClock: 100,
+          clockMode: 'optimal_balanced',
+          logistics: { maxBelt: 'mk6', maxPipe: 'mk2' }
+        });
+
+        validateGraphModel('Nuclear Ficsonium', fic.graphModel);
+        assertEq('Nuclear Ficsonium graphId', fic.graphModel.graphId, 'power_nuclear');
+        assertFinitePositive('Nuclear Ficsonium avgMW', fic.avgMW);
+        assertFinitePositive('Nuclear Ficsonium peakMW', fic.peakMW);
+        assert('Nuclear Ficsonium peakMW > avgMW (PA + Quantum Encoder spikes)', fic.peakMW > fic.avgMW, `${fic.peakMW} vs ${fic.avgMW}`, 'peakMW > avgMW');
+        assert('Nuclear Ficsonium recommendedBatteries >= 1', fic.recommendedBatteries >= 1, fic.recommendedBatteries, '>= 1');
+        assert('Nuclear Ficsonium constructionCosts non-empty', fic.constructionCosts && Object.keys(fic.constructionCosts).length > 0, Object.keys(fic.constructionCosts || {}).length, '> 0');
+        assert('Nuclear Ficsonium resourceMapUsage.uranium', fic.resourceMapUsage && fic.resourceMapUsage.uranium && Math.abs(fic.resourceMapUsage.uranium.rate - 600) < 1e-3, JSON.stringify(fic.resourceMapUsage && fic.resourceMapUsage.uranium), 'rate=600');
+
+        // Sink points check
+        const sinkRes = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: (200 / 240) * 100, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'sink',
+          plutoniumCellRecipe: 'std',
+          plutoniumRodRecipe: 'std',
+          genClock: 100
+        });
+        assertFinitePositive('Nuclear Sink sinkPointsPerMin > 0', sinkRes.sinkPointsPerMin);
+        assertClose('Nuclear Sink sinkPointsPerMin (0.5 * 153184 = 76592)', sinkRes.sinkPointsPerMin, 76592, 5);
+
+        // Fuel & Coal graphModel checks
+        const fuel = calc.calculateFuel({
+          nodes: [{ purity: 'pure', clock: 125, pipe: 'mk2' }],
+          fuelPath: 'rocket_nitro',
+          genClock: 100,
+          clockMode: 'standard'
+        });
+        validateGraphModel('Fuel Nitro Rocket', fuel.graphModel);
+        assertEq('Fuel graphId', fuel.graphModel.graphId, 'power_fuel');
+        assert('Fuel peakMW >= avgMW', fuel.peakMW >= fuel.avgMW, `${fuel.peakMW} vs ${fuel.avgMW}`, 'peak >= avg');
+
+        const coal = calc.calculateCoal({
+          nodes: [{ purity: 'normal', miner: 'mk2', clock: 100, belt: 'mk2' }],
+          coalPath: 'coal_std',
+          genClock: 100,
+          clockMode: 'standard'
+        });
+        validateGraphModel('Coal Standard', coal.graphModel);
+        assertEq('Coal graphId', coal.graphModel.graphId, 'power_coal');
+        assert('Coal peakMW >= avgMW', coal.peakMW >= coal.avgMW, `${coal.peakMW} vs ${coal.avgMW}`, 'peak >= avg');
+
+        // Compare clock modes: optimal_balanced selfPower <= standard selfPower
+        const nStd = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'store',
+          genClock: 100,
+          clockMode: 'standard'
+        });
+        const nBal = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'store',
+          genClock: 100,
+          clockMode: 'optimal_balanced'
+        });
+        const nCmp = calc.calculateNuclear({
+          nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+          uraniumCellRecipe: 'std',
+          uraniumRodRecipe: 'std',
+          wasteStrategy: 'store',
+          genClock: 100,
+          clockMode: 'optimal_compact'
+        });
+        assert('Nuclear optimal_balanced selfPowerMW <= standard', nBal.selfPowerMW <= nStd.selfPowerMW + 1e-4, nBal.selfPowerMW.toFixed(2), `<= ${nStd.selfPowerMW.toFixed(2)}`);
+        assert('Nuclear optimal_compact buildings <= standard', nCmp.totalBuildings <= nStd.totalBuildings, nCmp.totalBuildings, `<= ${nStd.totalBuildings}`);
+
+        // Per-node override (clock & somersloops)
+        const baseStep = nStd.steps.find((s) => !s.isGenerator && s.id === 'encased_uranium_cell_std');
+        assert('Found encased_uranium_cell_std step for override test', !!baseStep, baseStep && baseStep.id, 'step');
+        if (baseStep) {
+          const nOvr = calc.calculateNuclear({
+            nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+            uraniumCellRecipe: 'std',
+            uraniumRodRecipe: 'std',
+            wasteStrategy: 'store',
+            genClock: 100,
+            clockMode: 'standard',
+            overrides: {
+              [baseStep.id]: { clock: 200, somersloops: 2 }
+            }
+          });
+          const ovrStep = nOvr.steps.find((s) => s.id === baseStep.id);
+          assert('Override halves/reduces cell machine count vs base', ovrStep && ovrStep.exactCount < baseStep.exactCount, ovrStep && ovrStep.exactCount, `< ${baseStep.exactCount}`);
+          assert('Override tracks somersloops = 2', ovrStep && (ovrStep.somersloops === 2 || ovrStep.totalSomersloops >= 2), ovrStep && (ovrStep.somersloops ?? ovrStep.totalSomersloops), 2);
+        }
       });
-      assertClose('T4 Uranium Input (400/min)', t4.totalInput, 400, 1e-3);
-      assertClose('T4 Plutonium Waste into Ficsonium (10/min)', t4.metrics.plutoniumWaste, 10, 1e-3);
-      assertClose('T4 Ficsonium Fuel Rods (5/min)', t4.metrics.ficsoniumRods, 5, 1e-3);
-      assertClose('T4 Ficsonium Reactors (5)', t4.plants.breakdown.ficsonium, 5, 1e-3);
-      assertClose('T4 Zero Final Waste', (t4.waste.uranium_waste || 0) + (t4.waste.plutonium_waste || 0), 0);
-      assertClose('T4 Net DMR (200 - 100 recycled = 100 m³/min)', t4.metrics.netDmr, 100, 1e-3);
-      assertClose('T4 Gross MW (50,000 + 25,000 + 12,500 = 87,500 MW)', t4.grossMW, 87500, 1e-1);
 
-      // Test 5: Oil Nitro Rocket Fuel (300 m³/min Crude -> 1,200 Rocket Fuel + 200 Compacted Coal -> 288 gens = 72,000 MW)
-      const t5 = calc.calculateFuel({
-        nodes: [{ purity: 'pure', clock: 125, pipe: 'mk2' }], // 240 * 1.25 = 300
-        fuelPath: 'rocket_nitro',
-        genClock: 100
+      // ============================================================
+      // 4. V2 ITEM RECIPES CATALOG INTEGRITY
+      // ============================================================
+      safeRun('V2 itemRecipes Catalog Integrity (Items, Recipes, Presets)', () => {
+        assert('itemRecipes module loaded', !!ir, typeof ir, 'object');
+        const items = ir.ITEMS || {};
+        const recipes = ir.RECIPES || {};
+        const itemCount = Object.keys(items).length;
+        const recipeCount = Object.keys(recipes).length;
+        assert('ITEMS count >= 60', itemCount >= 60, itemCount, '>= 60');
+        assert('RECIPES count >= 90', recipeCount >= 90, recipeCount, '>= 90');
+
+        const missingItems = [];
+        for (const [rid, rec] of Object.entries(recipes)) {
+          for (const k of Object.keys(rec.inputs || {})) {
+            if (!items[k]) missingItems.push(`${rid}.in:${k}`);
+          }
+          for (const k of Object.keys(rec.outputs || {})) {
+            if (!items[k]) missingItems.push(`${rid}.out:${k}`);
+          }
+        }
+        assertEq(`All recipe inputs/outputs reference valid ITEMS keys`, missingItems.length, 0);
+        if (missingItems.length > 0) {
+          assert('Missing item refs detail', false, missingItems.slice(0, 10).join(', '), 'none');
+        }
+
+        // RECIPES_BY_OUTPUT consistency
+        const rbo = ir.RECIPES_BY_OUTPUT || {};
+        assert('RECIPES_BY_OUTPUT non-empty', Object.keys(rbo).length >= 40, Object.keys(rbo).length, '>= 40');
+        let badRbo = 0;
+        for (const [itemId, list] of Object.entries(rbo)) {
+          if (!items[itemId] || !Array.isArray(list)) badRbo++;
+          for (const rid of list) {
+            if (!recipes[rid]) badRbo++;
+          }
+        }
+        assertEq('RECIPES_BY_OUTPUT entries all valid', badRbo, 0);
+
+        // ITEM_PRESETS valid
+        const presets = ir.ITEM_PRESETS || [];
+        assert('ITEM_PRESETS non-empty array', Array.isArray(presets) && presets.length >= 3, presets && presets.length, '>= 3');
+        let badPresets = 0;
+        for (const p of presets) {
+          if (!p || !Array.isArray(p.targets) || p.targets.length === 0) badPresets++;
+          for (const t of p.targets || []) {
+            if (!items[t.item] || !Number.isFinite(t.rate) || t.rate <= 0) badPresets++;
+          }
+        }
+        assertEq('ITEM_PRESETS targets all reference valid items with positive rates', badPresets, 0);
       });
-      assertClose('T5 Crude Oil Input (300 m³/min)', t5.totalInput, 300);
-      assertClose('T5 Rocket Fuel Output (1,200 m³/min)', t5.finalFuelAmount, 1200);
-      assertClose('T5 Compacted Coal Byproduct (200/min)', t5.byproducts.compacted_coal, 200);
-      assertClose('T5 Fuel Generators (288)', t5.plants.exactCount, 288);
-      assertClose('T5 Gross Power (72,000 MW)', t5.grossMW, 72000);
 
-      // Test 6: Coal Standard (120/min -> 8 generators = 600 MW, 360 m³/min water = 3 Extractors)
-      const t6 = calc.calculateCoal({
-        nodes: [{ purity: 'normal', miner: 'mk2', clock: 100, belt: 'mk2' }],
-        coalPath: 'coal_std',
-        genClock: 100
+      // ============================================================
+      // 5. V2 ITEM CALCULATOR — HMF, SC, TURBO MOTOR, ALTS, CYCLES
+      // ============================================================
+      safeRun('V2 itemCalculator Multi-Target, Alternates, Cycle Safety & GraphModel', () => {
+        assert('itemCalc module loaded', !!itemCalc && typeof itemCalc.calculate === 'function', typeof itemCalc, 'object with calculate()');
+
+        function makeItemState(targets, selectedRecipes = {}, clockMode = 'standard', overrides = {}) {
+          return {
+            logistics: { maxBelt: 'mk6', maxPipe: 'mk2' },
+            overrides,
+            itemPlanner: {
+              targets: targets.map((t, i) => ({ id: `t_${i}`, item: t.item, rate: t.rate })),
+              selectedRecipes,
+              clockMode,
+              customClock: 100
+            }
+          };
+        }
+
+        // 5.1 Heavy Modular Frame 10/min
+        const hmf = itemCalc.calculate(makeItemState([{ item: 'heavy_modular_frame', rate: 10 }], {}, 'optimal_balanced'));
+        assertFinitePositive('HMF 10/min totalPowerMW', hmf.totalPowerMW);
+        assert('HMF 10/min peakPowerMW >= totalPowerMW', hmf.peakPowerMW >= hmf.totalPowerMW - 1e-4, `${hmf.peakPowerMW} vs ${hmf.totalPowerMW}`, 'peak >= avg');
+        assertFinitePositive('HMF 10/min totalBuildings', hmf.totalBuildings);
+        assert('HMF 10/min uses iron_ore & limestone', hmf.rawResources && hmf.rawResources.iron_ore > 0 && hmf.rawResources.limestone > 0, JSON.stringify(hmf.rawResources), 'iron_ore > 0 & limestone > 0');
+        assert('HMF 10/min constructionCosts non-empty', hmf.constructionCosts && Object.keys(hmf.constructionCosts).length > 0, Object.keys(hmf.constructionCosts || {}).length, '> 0');
+        assertFinitePositive('HMF 10/min sinkPointsPerMin', hmf.sinkPointsPerMin);
+        validateGraphModel('HMF 10/min', hmf.graphModel);
+        assertEq('HMF graphId', hmf.graphModel.graphId, 'item_planner');
+
+        // 5.2 Alternate recipe switching: Heavy Encased Frame removes screws!
+        const altKeys = Object.keys(ir.RECIPES || {}).filter((k) => k === 'heavy_modular_frame_encased' || k.includes('heavy_encased_frame') || (ir.RECIPES[k].isAlt && k.includes('heavy_modular_frame')));
+        const hmfStd = itemCalc.calculate(makeItemState([{ item: 'heavy_modular_frame', rate: 10 }], {}, 'standard'));
+        assert('Found Heavy Encased Frame alternate recipe', altKeys.length > 0, altKeys.join(','), 'at least 1');
+        if (altKeys.length > 0) {
+          const hefId = altKeys[0];
+          const hmfAlt = itemCalc.calculate(makeItemState([{ item: 'heavy_modular_frame', rate: 10 }], { heavy_modular_frame: hefId }, 'standard'));
+          const stdScrew = (hmfStd.intermediates && hmfStd.intermediates.screw) || 0;
+          const altScrew = (hmfAlt.intermediates && hmfAlt.intermediates.screw) || 0;
+          assert('HMF std uses screws (> 0)', stdScrew > 0, stdScrew, '> 0');
+          assert('Heavy Encased Frame reduces/removes screws vs std', altScrew < stdScrew, altScrew, `< ${stdScrew}`);
+          validateGraphModel('HMF Alt (Heavy Encased)', hmfAlt.graphModel);
+        }
+
+        // 5.3 Supercomputer 5/min
+        const sc = itemCalc.calculate(makeItemState([{ item: 'supercomputer', rate: 5 }], {}, 'optimal_balanced'));
+        assertFinitePositive('Supercomputer 5/min totalPowerMW', sc.totalPowerMW);
+        assertFinitePositive('Supercomputer 5/min totalBuildings', sc.totalBuildings);
+        assert('Supercomputer 5/min uses raw copper_ore & crude_oil/caterium_ore', sc.rawResources && sc.rawResources.copper_ore > 0 && sc.rawResources.caterium_ore > 0, Object.keys(sc.rawResources || {}).join(','), 'copper & caterium');
+        validateGraphModel('Supercomputer 5/min', sc.graphModel);
+
+        // 5.4 Turbo Motor 2/min
+        const tm = itemCalc.calculate(makeItemState([{ item: 'turbo_motor', rate: 2 }], {}, 'optimal_balanced'));
+        assertFinitePositive('Turbo Motor 2/min totalPowerMW', tm.totalPowerMW);
+        assertFinitePositive('Turbo Motor 2/min totalBuildings', tm.totalBuildings);
+        assert('Turbo Motor 2/min uses bauxite', tm.rawResources && tm.rawResources.bauxite > 0, tm.rawResources && tm.rawResources.bauxite, '> 0');
+        validateGraphModel('Turbo Motor 2/min', tm.graphModel);
+
+        // 5.5 Multi-target combination (HMF 10 + SC 5 + TM 2)
+        const combo = itemCalc.calculate(makeItemState([
+          { item: 'heavy_modular_frame', rate: 10 },
+          { item: 'supercomputer', rate: 5 },
+          { item: 'turbo_motor', rate: 2 }
+        ], {}, 'standard'));
+        assertFinitePositive('Multi-target totalPowerMW > HMF alone', combo.totalPowerMW);
+        assert('Multi-target power > max single target power', combo.totalPowerMW > Math.max(hmfStd.totalPowerMW, sc.totalPowerMW, tm.totalPowerMW), combo.totalPowerMW.toFixed(1), 'greater than single');
+        assert('Multi-target sinkPointsPerMin > 0', combo.sinkPointsPerMin > 0, combo.sinkPointsPerMin, '> 0');
+        validateGraphModel('Multi-target Combo', combo.graphModel);
+
+        // 5.6 Optimal balanced saves power vs standard for HMF
+        assert('HMF optimal_balanced power <= standard power', hmf.totalPowerMW <= hmfStd.totalPowerMW + 1e-3, hmf.totalPowerMW.toFixed(2), `<= ${hmfStd.totalPowerMW.toFixed(2)}`);
+
+        // 5.7 Cycle-safe handling: Recycled Plastic + Recycled Rubber (mutual cycle!)
+        const cycPlastic = Object.keys(ir.RECIPES || {}).filter((k) => k === 'plastic_recycled' || k.includes('recycled_plastic'));
+        const cycRubber = Object.keys(ir.RECIPES || {}).filter((k) => k === 'rubber_recycled' || k.includes('recycled_rubber'));
+        assert('Found Recycled Plastic & Recycled Rubber recipes', cycPlastic.length > 0 && cycRubber.length > 0, `${cycPlastic.join(',')}|${cycRubber.join(',')}`, 'both present');
+        if (cycPlastic.length > 0 && cycRubber.length > 0) {
+          const cyc = itemCalc.calculate(makeItemState(
+            [{ item: 'plastic', rate: 60 }, { item: 'rubber', rate: 60 }],
+            { plastic: cycPlastic[0], rubber: cycRubber[0] },
+            'standard'
+          ));
+          assert('Cyclic Recycled Plastic/Rubber terminates cleanly with finite power', Number.isFinite(cyc.totalPowerMW) && cyc.totalPowerMW >= 0, cyc.totalPowerMW, 'finite >= 0');
+          assert('Cyclic Recycled Plastic/Rubber produces valid finite rawResources', Object.values(cyc.rawResources || {}).every((v) => Number.isFinite(v) && v >= 0), JSON.stringify(cyc.rawResources), 'all finite >= 0');
+          validateGraphModel('Cyclic Recycled Plastic/Rubber', cyc.graphModel);
+        }
+
+        // 5.8 Per-node Somersloop override inside itemCalc
+        const hmfStep = (hmfStd.steps || []).find((s) => s.building === 'manufacturer' || s.building === 'assembler');
+        if (hmfStep) {
+          const hmfOvr = itemCalc.calculate(makeItemState(
+            [{ item: 'heavy_modular_frame', rate: 10 }],
+            {},
+            'standard',
+            { [hmfStep.id]: { somersloops: 2 } }
+          ));
+          assert('itemCalc override increases totalSomersloops (> 0)', hmfOvr.totalSomersloops > 0, hmfOvr.totalSomersloops, '> 0');
+        }
       });
-      assertClose('T6 Coal Input (120/min)', t6.totalInput, 120);
-      assertClose('T6 Coal Generators (8)', t6.plants.exactCount, 8);
-      assertClose('T6 Gross Power (600 MW)', t6.grossMW, 600);
-      assertClose('T6 Water (360 m³/min)', t6.water.net, 360);
-      assertClose('T6 Water Extractors (3)', t6.water.extractorsExact, 3);
 
-      // Test 7: Belt Cap Warning (Pure Node + Mk.3 @ 250% = 1,200 raw, Mk.5 Belt caps to 780)
-      const t7 = calc.calculateNodes([{ purity: 'pure', miner: 'mk3', clock: 250, belt: 'mk5' }], 'nuclear');
-      assertClose('T7 Raw Rate (1,200/min)', t7.rawTotal, 1200);
-      assertClose('T7 Effective Rate Capped (780/min)', t7.effectiveTotal, 780);
-      assertEq('T7 isCapped === true', t7.anyCapped, true);
-
+      // ============================================================
+      // RENDER REPORT
+      // ============================================================
       const passed = results.filter((r) => r.ok).length;
       const failed = results.length - passed;
       const summary = document.getElementById('summary');
@@ -158,13 +590,31 @@
       summary.textContent = `${passed} / ${results.length} PASS — ${failed} FAIL`;
       summary.dataset.passed = String(passed);
       summary.dataset.failed = String(failed);
+      summary.dataset.total = String(results.length);
 
-      document.getElementById('results').innerHTML = results.map((r) => `
-        <div class="test">
-          <span class="${r.ok ? 'pass' : 'fail'}">${r.ok ? 'PASS' : 'FAIL'}</span> — ${r.name}
-          <div class="detail">actual: ${r.actual} | expected: ${r.expected} (tol: ${r.tol})</div>
-        </div>
-      `).join('');
+      const groups = [];
+      const byGroup = new Map();
+      for (const r of results) {
+        if (!byGroup.has(r.group)) {
+          byGroup.set(r.group, []);
+          groups.push(r.group);
+        }
+        byGroup.get(r.group).push(r);
+      }
+
+      document.getElementById('results').innerHTML = groups.map((g) => {
+        const list = byGroup.get(g);
+        const gp = list.filter((x) => x.ok).length;
+        return `
+          <h2>${g} (${gp}/${list.length})</h2>
+          ${list.map((r) => `
+            <div class="test ${r.ok ? '' : 'is-fail'}">
+              <span class="${r.ok ? 'pass' : 'fail'}">${r.ok ? 'PASS' : 'FAIL'}</span> — ${r.name}
+              <div class="detail">actual: ${String(r.actual)} | expected: ${String(r.expected)} (tol: ${r.tol})</div>
+            </div>
+          `).join('')}
+        `;
+      }).join('');
     })();
   </script>
 </body>
