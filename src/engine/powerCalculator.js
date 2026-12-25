@@ -3,6 +3,20 @@
 
   const gd = root.SatisPlaner.gameData;
 
+  const RADIOACTIVE_ITEMS = new Set([
+    'uranium',
+    'encased_uranium_cell',
+    'uranium_fuel_rod',
+    'uranium_waste',
+    'non_fissile_uranium',
+    'plutonium_pellet',
+    'encased_plutonium_cell',
+    'plutonium_fuel_rod',
+    'plutonium_waste',
+    'ficsonium',
+    'ficsonium_fuel_rod'
+  ]);
+
   function addToMap(map, item, amount) {
     if (!amount || Math.abs(amount) < 1e-9) return;
     map[item] = (map[item] || 0) + amount;
@@ -24,37 +38,327 @@
     };
   }
 
-  function makeMachineStep(opts) {
-    const clock = opts.clock || 100;
-    const exactCount = opts.exactCount || 0;
-    const guide = formatBuildGuide(exactCount, clock);
+  function getPeakPowerPerUnit(recipeId, avgPowerPerUnit) {
+    if (recipeId === 'plutonium_pellet') return 750;
+    if (recipeId === 'encased_plutonium_cell_alt') return 500;
+    if (recipeId === 'ficsonium') return 1500;
+    if (recipeId === 'ficsonium_fuel_rod') return 2000;
+    return avgPowerPerUnit;
+  }
+
+  function makeMachineStep(opts, ctx) {
     const isGenerator = !!opts.isGenerator;
-    const unitPower = isGenerator ? opts.powerPerUnit : gd.calcOverclockPower(opts.powerPerUnit, clock);
-    const totalPower = exactCount * unitPower;
-    const shardsPerUnit = gd.calcPowerShards(clock);
-    const totalShards = guide.total * shardsPerUnit;
+    const isSink = !!opts.isSink;
+    const overrides = (ctx && ctx.overrides) || {};
+    const override = overrides[opts.id] || null;
+    const hasOverride = !!(
+      override &&
+      ((override.clock !== undefined && override.clock !== null) ||
+        (Number(override.somersloops) > 0))
+    );
+
+    const maxSomersloops = (!isGenerator && !isSink && gd.SOMERSLOOP_SLOTS[opts.building]) || 0;
+    const loops = hasOverride && !isGenerator && !isSink
+      ? Math.max(0, Math.min(maxSomersloops, Math.round(Number(override.somersloops) || 0)))
+      : 0;
+
+    let clockMode = 'standard';
+    let customClock = opts.clock || 100;
+
+    if (isSink) {
+      clockMode = 'standard';
+      customClock = 100;
+    } else if (isGenerator) {
+      // Generators scale linearly with genClock unless explicitly overridden per node
+      clockMode = 'custom';
+      customClock = (override && override.clock !== undefined && override.clock !== null)
+        ? Number(override.clock)
+        : (opts.clock || 100);
+    } else if (override && override.clock !== undefined && override.clock !== null) {
+      clockMode = 'custom';
+      customClock = Number(override.clock);
+    } else if (ctx && ctx.clockMode) {
+      clockMode = ctx.clockMode;
+      customClock = ctx.customClock || 100;
+    }
+
+    const avgBase = opts.powerPerUnit || 0;
+    const peakBase = isGenerator || isSink
+      ? avgBase
+      : getPeakPowerPerUnit(opts.id, opts.peakPowerPerUnit || avgBase);
+
+    const solved = isSink
+      ? {
+          effectiveExact: 1,
+          exactCount: 1,
+          totalCount: 1,
+          fullCount: 1,
+          partialCount: 0,
+          lastClock: 0,
+          clockPercent: 100,
+          clockSummary: '1× @ 100%',
+          shards: 0,
+          outMult: 1,
+          powerMult: 1,
+          loops: 0,
+          maxSlots: 0,
+          totalLoops: 0,
+          powerFactor: 1
+        }
+      : gd.solveClocking(
+          opts.exactCount || 0,
+          clockMode,
+          customClock,
+          loops,
+          maxSomersloops,
+          isGenerator
+        );
+
+    const totalPower = isGenerator
+      ? (opts.exactCount || 0) * avgBase
+      : solved.powerFactor * avgBase;
+    const peakPower = isGenerator
+      ? totalPower
+      : solved.powerFactor * peakBase;
 
     return {
       id: opts.id,
       stage: opts.stage,
       building: opts.building,
       labelKey: opts.labelKey || opts.id,
-      exactCount,
-      totalCount: guide.total,
-      fullCount: guide.full,
-      partialCount: guide.partial,
-      lastClock: guide.lastClock,
-      baseClock: clock,
-      powerPerUnit: opts.powerPerUnit,
+      recipeId: opts.id,
+      exactCount: solved.exactCount,
+      exactBase: opts.exactCount || 0,
+      totalCount: solved.totalCount,
+      fullCount: solved.fullCount,
+      partialCount: solved.partialCount,
+      lastClock: solved.lastClock,
+      baseClock: solved.clockPercent,
+      clockPercent: solved.clockPercent,
+      clockMode,
+      clockSummary: solved.clockSummary,
+      somersloops: solved.loops,
+      totalSomersloops: solved.totalLoops,
+      maxSomersloops,
+      powerMult: solved.powerMult,
+      outMult: solved.outMult,
+      powerPerUnit: avgBase,
+      peakPowerPerUnit: peakBase,
       totalPower,
-      shards: totalShards,
+      peakPower,
+      shards: solved.shards,
       inputs: opts.inputs || {},
       outputs: opts.outputs || {},
       note: opts.note || null,
       isRecycled: !!opts.isRecycled,
       isGenerator,
-      isSink: !!opts.isSink
+      isSink,
+      hasOverride
     };
+  }
+
+  /**
+   * Computes map resource limit usage for a map of raw resource rates (/min).
+   */
+  function buildResourceMapUsage(rawRates) {
+    const limits = gd.WORLD_RESOURCE_LIMITS || {};
+    const usage = {};
+    for (const [item, rate] of Object.entries(rawRates || {})) {
+      if (!rate || rate <= 1e-9) continue;
+      if (limits[item] === undefined) continue;
+      const limit = limits[item];
+      usage[item] = {
+        rate,
+        limit,
+        percent: limit > 0 ? (rate / limit) * 100 : 0
+      };
+    }
+    return usage;
+  }
+
+  /**
+   * Builds a unified node-edge graphModel from a power calculation result.
+   */
+  function buildPowerGraphModel(graphId, inputItem, nodeSummary, steps) {
+    const nodes = [];
+    const edges = [];
+    const nodeIds = new Set();
+
+    const extractId = `extract_${inputItem}`;
+    const totalExtracted = nodeSummary.effectiveTotal || 0;
+    if (totalExtracted > 1e-9) {
+      nodes.push({
+        id: extractId,
+        stage: 'extraction',
+        kind: 'source',
+        title: inputItem,
+        subtitle: nodeSummary.details && nodeSummary.details[0] ? nodeSummary.details[0].building : 'miner',
+        building: inputItem === 'crude_oil' ? 'oil_extractor' : 'miner',
+        recipeId: null,
+        exactCount: nodeSummary.count,
+        totalCount: nodeSummary.count,
+        clockSummary: `${nodeSummary.count}×`,
+        clockPercent: 100,
+        clockMode: 'standard',
+        somersloops: 0,
+        maxSomersloops: 0,
+        shards: nodeSummary.totalShards,
+        powerMW: nodeSummary.totalPower,
+        peakPowerMW: nodeSummary.totalPower,
+        isGenerator: false,
+        isRecycled: false,
+        overridable: false,
+        hasOverride: false,
+        inputs: [],
+        outputs: [{ item: inputItem, rate: totalExtracted }]
+      });
+      nodeIds.add(extractId);
+    }
+
+    for (const s of steps) {
+      const kind = s.isSink ? 'sink' : s.isGenerator ? 'generator' : 'machine';
+      nodes.push({
+        id: s.id,
+        stage: s.stage,
+        kind,
+        title: s.labelKey || s.id,
+        subtitle: s.building,
+        building: s.building,
+        recipeId: s.recipeId || s.id,
+        exactCount: s.exactCount,
+        totalCount: s.totalCount,
+        clockSummary: s.clockSummary,
+        clockPercent: s.clockPercent,
+        clockMode: s.clockMode,
+        somersloops: s.somersloops || 0,
+        maxSomersloops: s.maxSomersloops || 0,
+        shards: s.shards || 0,
+        powerMW: s.isGenerator ? s.totalPower : -s.totalPower,
+        peakPowerMW: s.isGenerator ? s.peakPower : -s.peakPower,
+        isGenerator: !!s.isGenerator,
+        isRecycled: !!s.isRecycled,
+        overridable: !s.isSink,
+        hasOverride: !!s.hasOverride,
+        inputs: Object.entries(s.inputs || {}).filter(([, r]) => r > 1e-9).map(([item, rate]) => ({ item, rate })),
+        outputs: Object.entries(s.outputs || {}).filter(([, r]) => r > 1e-9).map(([item, rate]) => ({ item, rate }))
+      });
+      nodeIds.add(s.id);
+    }
+
+    // Build item -> producer list map
+    const producers = {};
+    for (const n of nodes) {
+      for (const out of n.outputs) {
+        if (!producers[out.item]) producers[out.item] = [];
+        producers[out.item].push({ nodeId: n.id, rate: out.rate, remaining: out.rate, isRecycled: n.isRecycled });
+      }
+    }
+
+    let edgeSeq = 0;
+    for (const consumer of nodes) {
+      for (const inp of consumer.inputs) {
+        const list = producers[inp.item];
+        if (!list || !list.length) continue;
+
+        let need = inp.rate;
+        // Prefer recycled / internal producers first when item is recycled fluid/waste
+        const ordered = list.slice().sort((a, b) => {
+          const aSelf = a.nodeId === consumer.id ? 1 : 0;
+          const bSelf = b.nodeId === consumer.id ? 1 : 0;
+          if (aSelf !== bSelf) return bSelf - aSelf;
+          return (b.isRecycled ? 1 : 0) - (a.isRecycled ? 1 : 0);
+        });
+
+        for (const prod of ordered) {
+          if (need <= 1e-6) break;
+          if (prod.remaining <= 1e-6) continue;
+          if (!nodeIds.has(prod.nodeId) || !nodeIds.has(consumer.id)) continue;
+          const flow = Math.min(need, prod.remaining);
+          prod.remaining -= flow;
+          need -= flow;
+          const isSelfLoop = prod.nodeId === consumer.id;
+          edges.push({
+            id: `e_${edgeSeq++}`,
+            from: prod.nodeId,
+            to: consumer.id,
+            item: inp.item,
+            rate: flow,
+            isFluid: gd.FLUIDS.has(inp.item),
+            isRadioactive: RADIOACTIVE_ITEMS.has(inp.item),
+            isRecycled: isSelfLoop || (prod.isRecycled && (inp.item === 'sulfuric_acid' || inp.item === 'water' || inp.item === 'dark_matter_residue'))
+          });
+        }
+      }
+    }
+
+    return { graphId, nodes, edges };
+  }
+
+  function finalizeResult(base, ctx) {
+    const steps = base.steps || [];
+    const nodeSummary = base.nodeSummary;
+    const factorySelfPower = steps
+      .filter((s) => !s.isGenerator)
+      .reduce((acc, s) => acc + s.totalPower, 0);
+    const factoryPeakPower = steps
+      .filter((s) => !s.isGenerator)
+      .reduce((acc, s) => acc + (s.peakPower !== undefined ? s.peakPower : s.totalPower), 0);
+    const totalSelfPower = nodeSummary.totalPower + factorySelfPower;
+    const totalPeakSelfPower = nodeSummary.totalPower + factoryPeakPower;
+    const netMW = base.grossMW - totalSelfPower;
+    const peakMW = totalPeakSelfPower;
+    const avgMW = totalSelfPower;
+    const recommendedBatteries = peakMW > avgMW + 1e-3
+      ? Math.ceil((peakMW - avgMW) / 100)
+      : 0;
+
+    const totalBuildings = nodeSummary.count + steps.reduce((acc, s) => acc + s.totalCount, 0);
+    const totalShards = nodeSummary.totalShards + steps.reduce((acc, s) => acc + s.shards, 0);
+    const totalSomersloops = steps.reduce((acc, s) => acc + (s.totalSomersloops || 0), 0);
+
+    let sinkPointsPerMin = 0;
+    for (const [item, rate] of Object.entries(base.sunk || {})) {
+      sinkPointsPerMin += rate * ((gd.SINK_POINTS && gd.SINK_POINTS[item]) || 0);
+    }
+
+    const constructionCosts = gd.calcConstructionCosts(steps, nodeSummary);
+
+    // Aggregate raw resource map usage (primary input + expanded supplies)
+    const rawTotals = {};
+    if (base.totalInput > 1e-9) {
+      addToMap(rawTotals, base.inputItem, base.totalInput);
+    }
+    const expanded = expandToRawResources(base.supplies || {});
+    for (const [item, rate] of Object.entries(expanded.raw || {})) {
+      addToMap(rawTotals, item, rate);
+    }
+    const resourceMapUsage = buildResourceMapUsage(rawTotals);
+
+    const graphId = base.powerType === 'fuel'
+      ? 'power_fuel'
+      : base.powerType === 'coal'
+        ? 'power_coal'
+        : 'power_nuclear';
+    const graphModel = buildPowerGraphModel(graphId, base.inputItem, nodeSummary, steps);
+
+    return Object.assign({}, base, {
+      selfPowerMW: totalSelfPower,
+      extractorPowerMW: nodeSummary.totalPower,
+      factoryPowerMW: factorySelfPower,
+      netMW,
+      avgMW,
+      peakMW,
+      recommendedBatteries,
+      sinkPointsPerMin,
+      constructionCosts,
+      resourceMapUsage,
+      totalBuildings,
+      totalShards,
+      totalSomersloops,
+      clockMode: (ctx && ctx.clockMode) || 'standard',
+      customClock: (ctx && ctx.customClock) || 100,
+      graphModel
+    });
   }
 
   /**
@@ -129,6 +433,12 @@
    */
   function calculateNuclear(config) {
     const PR = gd.POWER_RECIPES;
+    const ctx = {
+      clockMode: config.clockMode || 'standard',
+      customClock: Number(config.customClock) || 100,
+      overrides: config.overrides || {},
+      logistics: config.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' }
+    };
     const nodeSummary = calculateNodes(config.nodes, 'nuclear');
     const totalUranium = nodeSummary.effectiveTotal;
     const cellRecipeKey = config.uraniumCellRecipe === 'alt' ? 'encased_uranium_cell_alt' : 'encased_uranium_cell_std';
@@ -139,7 +449,7 @@
     const genClock = Math.max(1, Math.min(250, Number(config.genClock) || 100));
 
     const steps = [];
-    const supplies = {}; // External items/resources required (excluding primary uranium)
+    const supplies = {};
     const recycledNotes = {};
     const byproducts = {};
     const waste = {};
@@ -150,7 +460,6 @@
       return buildEmptyResult('nuclear', nodeSummary, genClock);
     }
 
-    // Track gross fluid demands and internal recycling
     let grossSulfuricAcid = 0;
     let recycledSulfuricAcid = 0;
     let grossNitricAcid = 0;
@@ -160,22 +469,21 @@
     let recycledDmr = 0;
 
     // 1. Extraction stage
-    const extractionCards = [
-      {
+    flowStages.push({
+      key: 'extraction',
+      cards: [{
         titleKey: 'uranium',
         building: 'miner',
         count: nodeSummary.count,
         power: nodeSummary.totalPower,
         inputs: {},
         outputs: { uranium: totalUranium }
-      }
-    ];
-    flowStages.push({ key: 'extraction', cards: extractionCards });
+      }]
+    });
 
     // 2. Uranium Cells
     const cellRecipe = PR[cellRecipeKey];
-    const cellUraniumIn = cellRecipe.inputs.uranium;
-    const cellMachines = totalUranium / cellUraniumIn;
+    const cellMachines = totalUranium / cellRecipe.inputs.uranium;
     const uraniumCells = cellMachines * cellRecipe.outputs.encased_uranium_cell;
 
     const cellInputs = {};
@@ -200,12 +508,13 @@
       id: cellRecipeKey,
       stage: 'cells',
       building: cellRecipe.building,
-      labelKey: cellRecipeKey === 'encased_uranium_cell_alt' ? 'encased_uranium_cell_alt' : 'encased_uranium_cell_std',
+      labelKey: cellRecipeKey,
       exactCount: cellMachines,
       powerPerUnit: cellRecipe.power,
       inputs: cellInputs,
-      outputs: cellOutputs
-    }));
+      outputs: cellOutputs,
+      isRecycled: !!cellRecipe.outputs.sulfuric_acid
+    }, ctx));
 
     // 3. Uranium Fuel Rods
     const rodRecipe = PR[rodRecipeKey];
@@ -222,12 +531,12 @@
       id: rodRecipeKey,
       stage: 'rods',
       building: rodRecipe.building,
-      labelKey: rodRecipeKey === 'uranium_fuel_rod_alt' ? 'uranium_fuel_rod_alt' : 'uranium_fuel_rod_std',
+      labelKey: rodRecipeKey,
       exactCount: rodMachines,
       powerPerUnit: rodRecipe.power,
       inputs: rodInputs,
       outputs: { uranium_fuel_rod: uraniumRods }
-    }));
+    }, ctx));
 
     // 4. Uranium Nuclear Reactors
     const uBurnPerReactor = PR.nuclear_uranium.burnRate * (genClock / 100);
@@ -250,7 +559,7 @@
       isGenerator: true,
       inputs: { uranium_fuel_rod: uraniumRods, water: uWater },
       outputs: { uranium_waste: uraniumWaste }
-    });
+    }, ctx);
     steps.push(uReactorStep);
 
     let grossMW = uGrossMW;
@@ -278,9 +587,6 @@
 
       if (wasteStrategy === 'burn' || wasteStrategy === 'sink' || wasteStrategy === 'ficsonium') {
         if (plutCellKey === 'encased_plutonium_cell_std') {
-          // Standard path: 75% of Uranium Waste -> Non-Fissile Uranium (37.5), 25% -> Plutonium Pellet (25)
-          // Check ratio: 1 NFU blender makes 50 NFU from 37.5 waste.
-          // 1 Pellet PA needs 100 NFU + 25 waste (= 2 NFU blenders worth of NFU = 75 waste + 25 waste = 100 waste!)
           const nfuWaste = uraniumWaste * 0.75;
           const pelletWaste = uraniumWaste * 0.25;
 
@@ -306,7 +612,7 @@
             inputs: { uranium_waste: nfuWaste, silica: nfuSilica, nitric_acid: nfuNitric, sulfuric_acid: nfuSulfuric },
             outputs: { non_fissile_uranium: nfuOutput, water: nfuWaterOut },
             isRecycled: true
-          }));
+          }, ctx));
           recyclingCards.push({
             titleKey: 'non_fissile_uranium',
             building: 'blender',
@@ -326,9 +632,10 @@
             building: PR.plutonium_pellet.building,
             exactCount: pelletMachines,
             powerPerUnit: PR.plutonium_pellet.power,
+            peakPowerPerUnit: PR.plutonium_pellet.peakPower,
             inputs: { non_fissile_uranium: nfuOutput, uranium_waste: pelletWaste },
             outputs: { plutonium_pellet: pelletOutput }
-          }));
+          }, ctx));
           recyclingCards.push({
             titleKey: 'plutonium_pellet',
             building: 'particle_accelerator',
@@ -351,7 +658,7 @@
             powerPerUnit: PR.encased_plutonium_cell_std.power,
             inputs: { plutonium_pellet: pelletOutput, concrete: pCellConcrete },
             outputs: { encased_plutonium_cell: pCellOutput }
-          }));
+          }, ctx));
           plutoniumCards.push({
             titleKey: 'encased_plutonium_cell',
             building: 'assembler',
@@ -361,7 +668,6 @@
             outputs: { encased_plutonium_cell: pCellOutput }
           });
         } else {
-          // Alt: Instant Plutonium Cell -> 100% of Uranium Waste goes to NFU
           nfuMachines = uraniumWaste / PR.non_fissile_uranium.inputs.uranium_waste;
           nfuOutput = nfuMachines * PR.non_fissile_uranium.outputs.non_fissile_uranium;
           const nfuWaterOut = nfuMachines * PR.non_fissile_uranium.outputs.water;
@@ -384,7 +690,7 @@
             inputs: { uranium_waste: uraniumWaste, silica: nfuSilica, nitric_acid: nfuNitric, sulfuric_acid: nfuSulfuric },
             outputs: { non_fissile_uranium: nfuOutput, water: nfuWaterOut },
             isRecycled: true
-          }));
+          }, ctx));
           recyclingCards.push({
             titleKey: 'non_fissile_uranium',
             building: 'blender',
@@ -406,9 +712,10 @@
             building: PR.encased_plutonium_cell_alt.building,
             exactCount: pCellMachines,
             powerPerUnit: PR.encased_plutonium_cell_alt.power,
+            peakPowerPerUnit: PR.encased_plutonium_cell_alt.peakPower,
             inputs: { non_fissile_uranium: nfuOutput, aluminum_casing: pCellCasing },
             outputs: { encased_plutonium_cell: pCellOutput }
-          }));
+          }, ctx));
           plutoniumCards.push({
             titleKey: 'encased_plutonium_cell',
             building: 'particle_accelerator',
@@ -438,7 +745,7 @@
           powerPerUnit: pRodRecipe.power,
           inputs: pRodInputs,
           outputs: { plutonium_fuel_rod: plutoniumRods }
-        }));
+        }, ctx));
         plutoniumCards.push({
           titleKey: 'plutonium_fuel_rod',
           building: pRodRecipe.building,
@@ -452,14 +759,14 @@
           sunk.plutonium_fuel_rod = plutoniumRods;
           steps.push(makeMachineStep({
             id: 'awesome_sink',
-            stage: 'plutonium',
+            stage: 'sink',
             building: 'awesome_sink',
             exactCount: 1,
             powerPerUnit: gd.BUILDINGS.awesome_sink.power,
             inputs: { plutonium_fuel_rod: plutoniumRods },
             outputs: {},
             isSink: true
-          }));
+          }, ctx));
           plutoniumCards.push({
             titleKey: 'awesome_sink',
             building: 'awesome_sink',
@@ -470,7 +777,6 @@
             isSink: true
           });
         } else {
-          // Burn Plutonium Fuel Rods
           const pBurnPerReactor = PR.nuclear_plutonium.burnRate * (genClock / 100);
           const pPowerPerReactor = PR.nuclear_plutonium.powerOut * (genClock / 100);
           const pWaterPerReactor = PR.nuclear_plutonium.water * (genClock / 100);
@@ -492,7 +798,7 @@
             isGenerator: true,
             inputs: { plutonium_fuel_rod: plutoniumRods, water: pWater },
             outputs: { plutonium_waste: plutoniumWaste }
-          });
+          }, ctx);
           steps.push(pReactorStep);
           totalReactorsExact += pReactors;
           totalReactorsCount += pReactorStep.totalCount;
@@ -501,7 +807,6 @@
           if (wasteStrategy === 'burn') {
             waste.plutonium_waste = plutoniumWaste;
           } else if (wasteStrategy === 'ficsonium') {
-            // Tier 9 Ficsonium closed loop (0 waste!)
             const ficMachines = plutoniumWaste / PR.ficsonium.inputs.plutonium_waste;
             const ficOutput = ficMachines * PR.ficsonium.outputs.ficsonium;
             const ficSingularity = ficMachines * PR.ficsonium.inputs.singularity_cell;
@@ -515,9 +820,10 @@
               building: PR.ficsonium.building,
               exactCount: ficMachines,
               powerPerUnit: PR.ficsonium.power,
+              peakPowerPerUnit: PR.ficsonium.peakPower,
               inputs: { plutonium_waste: plutoniumWaste, singularity_cell: ficSingularity, dark_matter_residue: ficDmr },
               outputs: { ficsonium: ficOutput }
-            }));
+            }, ctx));
             ficsoniumCards.push({
               titleKey: 'ficsonium',
               building: 'particle_accelerator',
@@ -546,10 +852,11 @@
               building: PR.ficsonium_fuel_rod.building,
               exactCount: fRodMachines,
               powerPerUnit: PR.ficsonium_fuel_rod.power,
+              peakPowerPerUnit: PR.ficsonium_fuel_rod.peakPower,
               inputs: { ficsonium: ficOutput, electromagnetic_control_rod: fRodEcr, ficsite_trigon: fRodTrigon, excited_photonic_matter: fRodEpm },
               outputs: { ficsonium_fuel_rod: ficsoniumRods, dark_matter_residue: fRodDmrOut },
               isRecycled: true
-            }));
+            }, ctx));
             ficsoniumCards.push({
               titleKey: 'ficsonium_fuel_rod',
               building: 'quantum_encoder',
@@ -580,7 +887,7 @@
               isGenerator: true,
               inputs: { ficsonium_fuel_rod: ficsoniumRods, water: fWater },
               outputs: {}
-            });
+            }, ctx);
             steps.push(fReactorStep);
             totalReactorsExact += fReactors;
             totalReactorsCount += fReactorStep.totalCount;
@@ -616,7 +923,7 @@
         powerPerUnit: PR.sulfuric_acid.power,
         inputs: { sulfur: saSulfur, water: saWater },
         outputs: { sulfuric_acid: netSulfuricAcid }
-      }));
+      }, ctx));
       acidCards.push({
         titleKey: 'sulfuric_acid',
         building: 'refinery',
@@ -644,7 +951,7 @@
         powerPerUnit: PR.nitric_acid.power,
         inputs: { nitrogen_gas: naNitro, water: naWater, iron_plate: naPlates },
         outputs: { nitric_acid: grossNitricAcid }
-      }));
+      }, ctx));
       acidCards.push({
         titleKey: 'nitric_acid',
         building: 'blender',
@@ -666,12 +973,12 @@
       powerPerUnit: gd.WATER_EXTRACTOR.power,
       inputs: {},
       outputs: { water: netWater }
-    });
+    }, ctx);
     if (netWater > 1e-9) {
       steps.push(waterExtractorStep);
     }
 
-    // Assemble flow stages
+    // Flow stages
     if (acidCards.length) flowStages.push({ key: 'acid', cards: acidCards });
     flowStages.push({
       key: 'cells',
@@ -735,31 +1042,17 @@
     if (plutoniumCards.length) flowStages.push({ key: 'plutonium', cards: plutoniumCards });
     if (ficsoniumCards.length) flowStages.push({ key: 'ficsonium', cards: ficsoniumCards });
 
-    // Totals
-    const factorySelfPower = steps
-      .filter((s) => !s.isGenerator)
-      .reduce((acc, s) => acc + s.totalPower, 0);
-    const totalSelfPower = nodeSummary.totalPower + factorySelfPower;
-    const netMW = grossMW - totalSelfPower;
-    const totalBuildings = nodeSummary.count + steps.reduce((acc, s) => acc + s.totalCount, 0);
-    const totalShards = nodeSummary.totalShards + steps.reduce((acc, s) => acc + s.shards, 0);
-
-    // Storage container fill time (48 slots * 500 = 24,000 items per Industrial Storage Container)
     const totalWastePerMin = (waste.uranium_waste || 0) + (waste.plutonium_waste || 0);
     const storageCapacity = gd.INDUSTRIAL_STORAGE_SLOTS * gd.WASTE_STACK_SIZE;
     const storageFillMinutes = totalWastePerMin > 1e-9 ? storageCapacity / totalWastePerMin : null;
 
-    return {
+    return finalizeResult({
       powerType: 'nuclear',
       inputItem: 'uranium',
       totalInput: totalUranium,
       nodeSummary,
       genClock,
       grossMW,
-      selfPowerMW: totalSelfPower,
-      extractorPowerMW: nodeSummary.totalPower,
-      factoryPowerMW: factorySelfPower,
-      netMW,
       plants: {
         building: 'nuclear_power_plant',
         exactCount: totalReactorsExact,
@@ -801,10 +1094,8 @@
       storageFillMinutes,
       steps,
       flowStages,
-      totalBuildings,
-      totalShards,
       wasteStrategy
-    };
+    }, ctx);
   }
 
   /**
@@ -812,6 +1103,12 @@
    */
   function calculateFuel(config) {
     const PR = gd.POWER_RECIPES;
+    const ctx = {
+      clockMode: config.clockMode || 'standard',
+      customClock: Number(config.customClock) || 100,
+      overrides: config.overrides || {},
+      logistics: config.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' }
+    };
     const nodeSummary = calculateNodes(config.nodes, 'fuel');
     const totalOil = nodeSummary.effectiveTotal;
     const path = config.fuelPath || 'rocket_nitro';
@@ -860,7 +1157,7 @@
         powerPerUnit: PR.fuel_std.power,
         inputs: { crude_oil: totalOil },
         outputs: { fuel: fuelOut, polymer_resin: resinOut }
-      }));
+      }, ctx));
       refiningCards.push({
         titleKey: 'fuel',
         building: 'refinery',
@@ -883,7 +1180,7 @@
         powerPerUnit: PR.heavy_oil_residue.power,
         inputs: { crude_oil: totalOil },
         outputs: { heavy_oil_residue: horOut, polymer_resin: resinOut }
-      }));
+      }, ctx));
       refiningCards.push({
         titleKey: 'heavy_oil_residue',
         building: 'refinery',
@@ -906,7 +1203,7 @@
         powerPerUnit: PR.diluted_fuel.power,
         inputs: { heavy_oil_residue: horOut, water: dfWater },
         outputs: { fuel: fuelOut }
-      }));
+      }, ctx));
       refiningCards.push({
         titleKey: 'fuel',
         building: 'blender',
@@ -938,7 +1235,7 @@
           powerPerUnit: PR.compacted_coal.power,
           inputs: { coal: ccCoal, sulfur: ccSulfur },
           outputs: { compacted_coal: tfCompCoal }
-        }));
+        }, ctx));
         steps.push(makeMachineStep({
           id: 'turbofuel_std',
           stage: 'fuel',
@@ -947,7 +1244,7 @@
           powerPerUnit: PR.turbofuel_std.power,
           inputs: { fuel: fuelOut, compacted_coal: tfCompCoal },
           outputs: { turbofuel: tfOut }
-        }));
+        }, ctx));
         fuelCards.push({
           titleKey: 'compacted_coal',
           building: 'assembler',
@@ -988,7 +1285,7 @@
           powerPerUnit: PR.nitro_rocket_fuel.power,
           inputs: { fuel: fuelOut, nitrogen_gas: nrNitro, sulfur: nrSulfur, coal: nrCoal },
           outputs: { rocket_fuel: rfOut, compacted_coal: ccByproduct }
-        }));
+        }, ctx));
         fuelCards.push({
           titleKey: 'rocket_fuel',
           building: 'blender',
@@ -1002,10 +1299,6 @@
         finalFuelAmount = rfOut;
       }
     } else if (path === 'turbofuel_blend' || path === 'rocket_std') {
-      // Exact HOR split for Turbo Blend Fuel:
-      // Per 1 Blender cycle (45 Turbofuel):
-      //   30 HOR direct + 7.5 HOR -> Diluted Fuel (15 Fuel) + 7.5 HOR -> Pet Coke (22.5 Coke)
-      //   Total HOR = 45 per 45 Turbofuel => 1:1 ratio!
       const horMachines = totalOil / PR.heavy_oil_residue.inputs.crude_oil;
       const horOut = horMachines * PR.heavy_oil_residue.outputs.heavy_oil_residue;
       const resinOut = horMachines * PR.heavy_oil_residue.outputs.polymer_resin;
@@ -1036,7 +1329,7 @@
         powerPerUnit: PR.heavy_oil_residue.power,
         inputs: { crude_oil: totalOil },
         outputs: { heavy_oil_residue: horOut, polymer_resin: resinOut }
-      }));
+      }, ctx));
       steps.push(makeMachineStep({
         id: 'diluted_fuel',
         stage: 'refining',
@@ -1045,7 +1338,7 @@
         powerPerUnit: PR.diluted_fuel.power,
         inputs: { heavy_oil_residue: horForFuel, water: dfWater },
         outputs: { fuel: fuelOut }
-      }));
+      }, ctx));
       steps.push(makeMachineStep({
         id: 'petroleum_coke',
         stage: 'refining',
@@ -1054,7 +1347,7 @@
         powerPerUnit: PR.petroleum_coke.power,
         inputs: { heavy_oil_residue: horForCoke },
         outputs: { petroleum_coke: cokeOut }
-      }));
+      }, ctx));
       steps.push(makeMachineStep({
         id: 'turbo_blend_fuel',
         stage: 'fuel',
@@ -1063,7 +1356,7 @@
         powerPerUnit: PR.turbo_blend_fuel.power,
         inputs: { fuel: fuelOut, heavy_oil_residue: horDirect, sulfur: tbfSulfur, petroleum_coke: cokeOut },
         outputs: { turbofuel: tfOut }
-      }));
+      }, ctx));
 
       refiningCards.push({
         titleKey: 'heavy_oil_residue',
@@ -1102,7 +1395,6 @@
         finalFuelItem = 'turbofuel';
         finalFuelAmount = tfOut;
       } else {
-        // Rocket Fuel (Standard) using Turbo Blend Fuel + Nitric Acid
         const rfMachines = tfOut / PR.rocket_fuel_std.inputs.turbofuel;
         const rfNitric = rfMachines * PR.rocket_fuel_std.inputs.nitric_acid;
         const rfOut = rfMachines * PR.rocket_fuel_std.outputs.rocket_fuel;
@@ -1125,7 +1417,7 @@
           powerPerUnit: PR.nitric_acid.power,
           inputs: { nitrogen_gas: naNitro, water: naWater, iron_plate: naPlates },
           outputs: { nitric_acid: rfNitric }
-        }));
+        }, ctx));
         steps.push(makeMachineStep({
           id: 'rocket_fuel_std',
           stage: 'fuel',
@@ -1134,7 +1426,7 @@
           powerPerUnit: PR.rocket_fuel_std.power,
           inputs: { turbofuel: tfOut, nitric_acid: rfNitric },
           outputs: { rocket_fuel: rfOut, compacted_coal: ccByproduct }
-        }));
+        }, ctx));
         fuelCards.push({
           titleKey: 'nitric_acid',
           building: 'blender',
@@ -1167,7 +1459,7 @@
       powerPerUnit: gd.WATER_EXTRACTOR.power,
       inputs: {},
       outputs: { water: grossWater }
-    });
+    }, ctx);
     if (grossWater > 1e-9) {
       steps.push(waterStep);
     }
@@ -1189,7 +1481,7 @@
       isGenerator: true,
       inputs: { [finalFuelItem]: finalFuelAmount },
       outputs: {}
-    });
+    }, ctx);
     steps.push(genStep);
 
     if (refiningCards.length) flowStages.push({ key: 'refining', cards: refiningCards });
@@ -1208,15 +1500,6 @@
       }]
     });
 
-    const factorySelfPower = steps
-      .filter((s) => !s.isGenerator)
-      .reduce((acc, s) => acc + s.totalPower, 0);
-    const totalSelfPower = nodeSummary.totalPower + factorySelfPower;
-    const netMW = grossMW - totalSelfPower;
-    const totalBuildings = nodeSummary.count + steps.reduce((acc, s) => acc + s.totalCount, 0);
-    const totalShards = nodeSummary.totalShards + steps.reduce((acc, s) => acc + s.shards, 0);
-
-    // Bonus coal generator calculation if Compacted Coal byproduct is produced
     let bonusCoal = null;
     if (byproducts.compacted_coal > 1e-9) {
       const extraGens = byproducts.compacted_coal / PR.COAL_BURN_RATES.compacted_coal;
@@ -1226,17 +1509,13 @@
       };
     }
 
-    return {
+    return finalizeResult({
       powerType: 'fuel',
       inputItem: 'crude_oil',
       totalInput: totalOil,
       nodeSummary,
       genClock,
       grossMW,
-      selfPowerMW: totalSelfPower,
-      extractorPowerMW: nodeSummary.totalPower,
-      factoryPowerMW: factorySelfPower,
-      netMW,
       fuelPath: path,
       finalFuelItem,
       finalFuelAmount,
@@ -1264,10 +1543,8 @@
       sunk: {},
       storageFillMinutes: null,
       steps,
-      flowStages,
-      totalBuildings,
-      totalShards
-    };
+      flowStages
+    }, ctx);
   }
 
   /**
@@ -1275,6 +1552,12 @@
    */
   function calculateCoal(config) {
     const PR = gd.POWER_RECIPES;
+    const ctx = {
+      clockMode: config.clockMode || 'standard',
+      customClock: Number(config.customClock) || 100,
+      overrides: config.overrides || {},
+      logistics: config.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' }
+    };
     const nodeSummary = calculateNodes(config.nodes, 'coal');
     const totalCoal = nodeSummary.effectiveTotal;
     const path = config.coalPath || 'coal_std';
@@ -1315,7 +1598,7 @@
         powerPerUnit: PR.compacted_coal.power,
         inputs: { coal: totalCoal, sulfur: ccSulfur },
         outputs: { compacted_coal: ccOut }
-      }));
+      }, ctx));
       flowStages.push({
         key: 'fuel',
         cards: [{
@@ -1348,7 +1631,7 @@
       powerPerUnit: gd.WATER_EXTRACTOR.power,
       inputs: {},
       outputs: { water: grossWater }
-    });
+    }, ctx);
     steps.push(waterStep);
 
     const genStep = makeMachineStep({
@@ -1362,7 +1645,7 @@
       isGenerator: true,
       inputs: { [finalFuelItem]: finalFuelAmount, water: grossWater },
       outputs: {}
-    });
+    }, ctx);
     steps.push(genStep);
 
     flowStages.push({
@@ -1379,25 +1662,13 @@
       }]
     });
 
-    const factorySelfPower = steps
-      .filter((s) => !s.isGenerator)
-      .reduce((acc, s) => acc + s.totalPower, 0);
-    const totalSelfPower = nodeSummary.totalPower + factorySelfPower;
-    const netMW = grossMW - totalSelfPower;
-    const totalBuildings = nodeSummary.count + steps.reduce((acc, s) => acc + s.totalCount, 0);
-    const totalShards = nodeSummary.totalShards + steps.reduce((acc, s) => acc + s.shards, 0);
-
-    return {
+    return finalizeResult({
       powerType: 'coal',
       inputItem: 'coal',
       totalInput: totalCoal,
       nodeSummary,
       genClock,
       grossMW,
-      selfPowerMW: totalSelfPower,
-      extractorPowerMW: nodeSummary.totalPower,
-      factoryPowerMW: factorySelfPower,
-      netMW,
       coalPath: path,
       finalFuelItem,
       finalFuelAmount,
@@ -1424,13 +1695,16 @@
       sunk: {},
       storageFillMinutes: null,
       steps,
-      flowStages,
-      totalBuildings,
-      totalShards
-    };
+      flowStages
+    }, ctx);
   }
 
   function buildEmptyResult(powerType, nodeSummary, genClock) {
+    const graphId = powerType === 'fuel'
+      ? 'power_fuel'
+      : powerType === 'coal'
+        ? 'power_coal'
+        : 'power_nuclear';
     return {
       powerType,
       inputItem: powerType === 'fuel' ? 'crude_oil' : powerType === 'coal' ? 'coal' : 'uranium',
@@ -1442,6 +1716,12 @@
       extractorPowerMW: 0,
       factoryPowerMW: 0,
       netMW: 0,
+      avgMW: 0,
+      peakMW: 0,
+      recommendedBatteries: 0,
+      sinkPointsPerMin: 0,
+      constructionCosts: {},
+      resourceMapUsage: {},
       plants: {
         building: powerType === 'fuel' ? 'fuel_generator' : powerType === 'coal' ? 'coal_generator' : 'nuclear_power_plant',
         exactCount: 0,
@@ -1459,7 +1739,9 @@
       steps: [],
       flowStages: [],
       totalBuildings: 0,
-      totalShards: 0
+      totalShards: 0,
+      totalSomersloops: 0,
+      graphModel: { graphId, nodes: [], edges: [] }
     };
   }
 
@@ -1477,8 +1759,6 @@
       if (v > 1e-9) demand[k] = v;
     }
 
-    // Topological-safe iterative expansion (bounded loop guards against any cycle)
-    const expandedRecipes = new Set();
     const order = [
       'heat_sink',
       'crystal_oscillator',
@@ -1517,7 +1797,6 @@
 
     for (const item of order) {
       let needed = demand[item] || 0;
-      // Subtract internal byproduct credits (e.g., silica from alumina_solution, water from aluminum_scrap)
       const credit = byproductCredits[item] || 0;
       if (credit > 0) {
         const used = Math.min(needed, credit);
@@ -1531,7 +1810,6 @@
       const recipe = gd.RAW_RECIPES[item];
       if (!recipe) continue;
 
-      expandedRecipes.add(item);
       delete demand[item];
 
       const machines = needed / recipe.out;
@@ -1557,7 +1835,6 @@
       }
     }
 
-    // Remaining demand is either raw resources or high-level quantum suppliers
     for (const [item, amount] of Object.entries(demand)) {
       if (amount <= 1e-9) continue;
       if (gd.HIGH_LEVEL_SUPPLIERS.has(item)) {
@@ -1587,28 +1864,39 @@
    * Main dispatcher.
    */
   function calculate(state) {
+    const opts = state.options || {};
+    const shared = {
+      clockMode: opts.clockMode || 'standard',
+      customClock: Number(opts.customClock) || 100,
+      overrides: state.overrides || {},
+      logistics: state.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' }
+    };
+
     if (state.powerType === 'fuel') {
       return calculateFuel({
         nodes: state.nodes.fuel,
-        fuelPath: state.options.fuelPath,
-        genClock: state.options.genClock
+        fuelPath: opts.fuelPath,
+        genClock: opts.genClock,
+        ...shared
       });
     }
     if (state.powerType === 'coal') {
       return calculateCoal({
         nodes: state.nodes.coal,
-        coalPath: state.options.coalPath,
-        genClock: state.options.genClock
+        coalPath: opts.coalPath,
+        genClock: opts.genClock,
+        ...shared
       });
     }
     return calculateNuclear({
       nodes: state.nodes.nuclear,
-      uraniumCellRecipe: state.options.uraniumCellRecipe,
-      uraniumRodRecipe: state.options.uraniumRodRecipe,
-      wasteStrategy: state.options.wasteStrategy,
-      plutoniumCellRecipe: state.options.plutoniumCellRecipe,
-      plutoniumRodRecipe: state.options.plutoniumRodRecipe,
-      genClock: state.options.genClock
+      uraniumCellRecipe: opts.uraniumCellRecipe,
+      uraniumRodRecipe: opts.uraniumRodRecipe,
+      wasteStrategy: opts.wasteStrategy,
+      plutoniumCellRecipe: opts.plutoniumCellRecipe,
+      plutoniumRodRecipe: opts.plutoniumRodRecipe,
+      genClock: opts.genClock,
+      ...shared
     });
   }
 
@@ -1616,7 +1904,14 @@
    * Computes side-by-side comparison of alternative recipe strategies for the currently entered nodes.
    */
   function compareEfficiency(state) {
-    const genClock = state.options.genClock;
+    const opts = state.options || {};
+    const genClock = opts.genClock;
+    const shared = {
+      clockMode: opts.clockMode || 'standard',
+      customClock: Number(opts.customClock) || 100,
+      logistics: state.logistics || { maxBelt: 'mk6', maxPipe: 'mk2' }
+    };
+
     if (state.powerType === 'nuclear') {
       const variants = [
         {
@@ -1652,15 +1947,15 @@
       ];
 
       return variants.map((v) => {
-        const res = calculateNuclear({ nodes: state.nodes.nuclear, ...v.opts, genClock });
-        const matchesWaste = state.options.wasteStrategy === v.opts.wasteStrategy;
+        const res = calculateNuclear({ nodes: state.nodes.nuclear, ...v.opts, genClock, ...shared });
+        const matchesWaste = opts.wasteStrategy === v.opts.wasteStrategy;
         const matchesPlut = v.opts.wasteStrategy === 'store'
           ? true
-          : (state.options.plutoniumCellRecipe === v.opts.plutoniumCellRecipe &&
-             state.options.plutoniumRodRecipe === v.opts.plutoniumRodRecipe);
+          : (opts.plutoniumCellRecipe === v.opts.plutoniumCellRecipe &&
+             opts.plutoniumRodRecipe === v.opts.plutoniumRodRecipe);
         const isActive =
-          state.options.uraniumCellRecipe === v.opts.uraniumCellRecipe &&
-          state.options.uraniumRodRecipe === v.opts.uraniumRodRecipe &&
+          opts.uraniumCellRecipe === v.opts.uraniumCellRecipe &&
+          opts.uraniumRodRecipe === v.opts.uraniumRodRecipe &&
           matchesWaste &&
           matchesPlut;
         return { ...v, result: res, isActive };
@@ -1677,8 +1972,8 @@
         { id: 'rocket_nitro', label: 'Alt: Nitro Rocket Fuel (Meta)', labelEn: 'Alt: Nitro Rocket Fuel (Meta)', opts: { fuelPath: 'rocket_nitro' } }
       ];
       return variants.map((v) => {
-        const res = calculateFuel({ nodes: state.nodes.fuel, fuelPath: v.opts.fuelPath, genClock });
-        return { ...v, result: res, isActive: state.options.fuelPath === v.opts.fuelPath };
+        const res = calculateFuel({ nodes: state.nodes.fuel, fuelPath: v.opts.fuelPath, genClock, ...shared });
+        return { ...v, result: res, isActive: opts.fuelPath === v.opts.fuelPath };
       });
     }
 
@@ -1687,8 +1982,8 @@
       { id: 'coal_compacted', label: 'Alt: Compacted Coal', labelEn: 'Alt: Compacted Coal', opts: { coalPath: 'coal_compacted' } }
     ];
     return variants.map((v) => {
-      const res = calculateCoal({ nodes: state.nodes.coal, coalPath: v.opts.coalPath, genClock });
-      return { ...v, result: res, isActive: state.options.coalPath === v.opts.coalPath };
+      const res = calculateCoal({ nodes: state.nodes.coal, coalPath: v.opts.coalPath, genClock, ...shared });
+      return { ...v, result: res, isActive: opts.coalPath === v.opts.coalPath };
     });
   }
 
