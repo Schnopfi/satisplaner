@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>SatisPlaner — Calculation Engine Tests</title>
+  <style>
+    body {
+      font-family: Consolas, 'JetBrains Mono', monospace;
+      background: #0b0f14;
+      color: #eef2f6;
+      margin: 24px;
+    }
+    h1 { color: #fa9549; margin-bottom: 6px; }
+    .summary { font-size: 16px; margin-bottom: 18px; padding: 12px; border-radius: 8px; border: 1px solid #273244; }
+    .summary.ok { background: rgba(74, 222, 128, 0.12); border-color: #4ade80; color: #4ade80; }
+    .summary.fail { background: rgba(248, 113, 113, 0.12); border-color: #f87171; color: #f87171; }
+    .test { padding: 10px 12px; margin-bottom: 8px; border-radius: 6px; border: 1px solid #273244; background: #121821; }
+    .pass { color: #4ade80; font-weight: 700; }
+    .fail { color: #f87171; font-weight: 700; }
+    .detail { color: #a1b0c4; font-size: 12px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <h1>SatisPlaner Unit Tests (Satisfactory 1.0)</h1>
+  <div id="summary" class="summary">Running...</div>
+  <div id="results"></div>
+
+  <script src="../src/data/gameData.js"></script>
+  <script src="../src/engine/powerCalculator.js"></script>
+  <script>
+    (function () {
+      const calc = window.SatisPlaner.calc;
+      const results = [];
+
+      function assertClose(name, actual, expected, tol = 1e-4) {
+        const diff = Math.abs(actual - expected);
+        const ok = Number.isFinite(actual) && diff <= tol;
+        results.push({ name, ok, actual, expected, tol });
+      }
+
+      function assertEq(name, actual, expected) {
+        results.push({ name, ok: actual === expected, actual, expected, tol: 0 });
+      }
+
+      // Test 1: 1 Normal Uranium Mk.3 @ 250% (600/min), Standard + Standard
+      const t1 = calc.calculateNuclear({
+        nodes: [{ purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' }],
+        uraniumCellRecipe: 'std',
+        uraniumRodRecipe: 'std',
+        wasteStrategy: 'store',
+        genClock: 100
+      });
+      assertClose('T1 Uranium Input (600/min)', t1.totalInput, 600);
+      assertClose('T1 Encased Uranium Cells (300/min)', t1.metrics.uraniumCells, 300);
+      assertClose('T1 Uranium Fuel Rods (6/min)', t1.metrics.uraniumRods, 6);
+      assertClose('T1 Reactors @ 100% (30)', t1.plants.exactCount, 30);
+      assertClose('T1 Gross Power (75,000 MW)', t1.grossMW, 75000);
+      assertClose('T1 Uranium Waste (300/min)', t1.waste.uranium_waste, 300);
+      assertClose('T1 Water Total (7,200 reactor + 360 sulfuric = 7,560 m³/min)', t1.water.net, 7560);
+      assertClose('T1 Reactor Water Only (7,200 m³/min = 60 Extractors)', t1.plants.exactCount * 240, 7200);
+      assertClose('T1 Net Sulfuric Acid (360 m³/min after 120 recycled)', t1.metrics.netSulfuricAcid, 360);
+
+      // Test 2: Max Map Uranium (2 Normal + 3 Impure @ Mk.3 250% = 2,100/min), Infused + Fuel Unit
+      const t2 = calc.calculateNuclear({
+        nodes: [
+          { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
+          { purity: 'normal', miner: 'mk3', clock: 250, belt: 'mk6' },
+          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
+          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' },
+          { purity: 'impure', miner: 'mk3', clock: 250, belt: 'mk6' }
+        ],
+        uraniumCellRecipe: 'alt',
+        uraniumRodRecipe: 'alt',
+        wasteStrategy: 'store',
+        genClock: 100
+      });
+      assertClose('T2 Max Map Input (2,100/min)', t2.totalInput, 2100);
+      assertClose('T2 Infused Uranium Cells (1,680/min)', t2.metrics.uraniumCells, 1680);
+      assertClose('T2 Uranium Fuel Units (50.4/min)', t2.metrics.uraniumRods, 50.4);
+      assertClose('T2 Reactors (252)', t2.plants.exactCount, 252);
+      assertClose('T2 Gross Power (630,000 MW)', t2.grossMW, 630000);
+      assertClose('T2 Uranium Waste (2,520/min)', t2.waste.uranium_waste, 2520);
+
+      // Test 3: Plutonium Standard Recycle & Burn (200 Uranium/min std/std -> 100 waste -> 0.5 Pu rods -> 5 Pu reactors)
+      const t3exact = calc.calculateNuclear({
+        nodes: [{ purity: 'normal', miner: 'mk3', clock: (200 / 240) * 100, belt: 'mk6' }],
+        uraniumCellRecipe: 'std',
+        uraniumRodRecipe: 'std',
+        wasteStrategy: 'burn',
+        plutoniumCellRecipe: 'std',
+        plutoniumRodRecipe: 'std',
+        genClock: 100
+      });
+      assertClose('T3 Uranium Input (200/min)', t3exact.totalInput, 200, 1e-3);
+      assertClose('T3 Uranium Waste Input to Recycling (100/min)', t3exact.metrics.uraniumWaste, 100, 1e-3);
+      assertClose('T3 Plutonium Fuel Rods (0.5/min)', t3exact.metrics.plutoniumRods, 0.5, 1e-3);
+      assertClose('T3 Plutonium Reactors (5)', t3exact.plants.breakdown.plutonium, 5, 1e-3);
+      assertClose('T3 Combined Gross MW (25,000 + 12,500 = 37,500 MW)', t3exact.grossMW, 37500, 1e-1);
+      assertClose('T3 Plutonium Waste (5/min)', t3exact.waste.plutonium_waste, 5, 1e-3);
+
+      // Test 4: Ficsonium Loop (400 uranium/min std/std -> 200 U waste -> 10 Pu waste -> 10 Ficsonium -> 5 Rods -> 5 Reactors)
+      const t4 = calc.calculateNuclear({
+        nodes: [
+          { purity: 'normal', miner: 'mk3', clock: 100, belt: 'mk6' }, // 240
+          { purity: 'impure', miner: 'mk3', clock: 100, belt: 'mk6' }, // 120
+          { purity: 'impure', miner: 'mk1', clock: 100, belt: 'mk6' }, // 30
+          { purity: 'impure', miner: 'mk1', clock: (10 / 30) * 100, belt: 'mk6' } // 10
+        ],
+        uraniumCellRecipe: 'std',
+        uraniumRodRecipe: 'std',
+        wasteStrategy: 'ficsonium',
+        plutoniumCellRecipe: 'std',
+        plutoniumRodRecipe: 'std',
+        genClock: 100
+      });
+      assertClose('T4 Uranium Input (400/min)', t4.totalInput, 400, 1e-3);
+      assertClose('T4 Plutonium Waste into Ficsonium (10/min)', t4.metrics.plutoniumWaste, 10, 1e-3);
+      assertClose('T4 Ficsonium Fuel Rods (5/min)', t4.metrics.ficsoniumRods, 5, 1e-3);
+      assertClose('T4 Ficsonium Reactors (5)', t4.plants.breakdown.ficsonium, 5, 1e-3);
+      assertClose('T4 Zero Final Waste', (t4.waste.uranium_waste || 0) + (t4.waste.plutonium_waste || 0), 0);
+      assertClose('T4 Net DMR (200 - 100 recycled = 100 m³/min)', t4.metrics.netDmr, 100, 1e-3);
+      assertClose('T4 Gross MW (50,000 + 25,000 + 12,500 = 87,500 MW)', t4.grossMW, 87500, 1e-1);
+
+      // Test 5: Oil Nitro Rocket Fuel (300 m³/min Crude -> 1,200 Rocket Fuel + 200 Compacted Coal -> 288 gens = 72,000 MW)
+      const t5 = calc.calculateFuel({
+        nodes: [{ purity: 'pure', clock: 125, pipe: 'mk2' }], // 240 * 1.25 = 300
+        fuelPath: 'rocket_nitro',
+        genClock: 100
+      });
+      assertClose('T5 Crude Oil Input (300 m³/min)', t5.totalInput, 300);
+      assertClose('T5 Rocket Fuel Output (1,200 m³/min)', t5.finalFuelAmount, 1200);
+      assertClose('T5 Compacted Coal Byproduct (200/min)', t5.byproducts.compacted_coal, 200);
+      assertClose('T5 Fuel Generators (288)', t5.plants.exactCount, 288);
+      assertClose('T5 Gross Power (72,000 MW)', t5.grossMW, 72000);
+
+      // Test 6: Coal Standard (120/min -> 8 generators = 600 MW, 360 m³/min water = 3 Extractors)
+      const t6 = calc.calculateCoal({
+        nodes: [{ purity: 'normal', miner: 'mk2', clock: 100, belt: 'mk2' }],
+        coalPath: 'coal_std',
+        genClock: 100
+      });
+      assertClose('T6 Coal Input (120/min)', t6.totalInput, 120);
+      assertClose('T6 Coal Generators (8)', t6.plants.exactCount, 8);
+      assertClose('T6 Gross Power (600 MW)', t6.grossMW, 600);
+      assertClose('T6 Water (360 m³/min)', t6.water.net, 360);
+      assertClose('T6 Water Extractors (3)', t6.water.extractorsExact, 3);
+
+      // Test 7: Belt Cap Warning (Pure Node + Mk.3 @ 250% = 1,200 raw, Mk.5 Belt caps to 780)
+      const t7 = calc.calculateNodes([{ purity: 'pure', miner: 'mk3', clock: 250, belt: 'mk5' }], 'nuclear');
+      assertClose('T7 Raw Rate (1,200/min)', t7.rawTotal, 1200);
+      assertClose('T7 Effective Rate Capped (780/min)', t7.effectiveTotal, 780);
+      assertEq('T7 isCapped === true', t7.anyCapped, true);
+
+      const passed = results.filter((r) => r.ok).length;
+      const failed = results.length - passed;
+      const summary = document.getElementById('summary');
+      summary.className = `summary ${failed === 0 ? 'ok' : 'fail'}`;
+      summary.textContent = `${passed} / ${results.length} PASS — ${failed} FAIL`;
+      summary.dataset.passed = String(passed);
+      summary.dataset.failed = String(failed);
+
+      document.getElementById('results').innerHTML = results.map((r) => `
+        <div class="test">
+          <span class="${r.ok ? 'pass' : 'fail'}">${r.ok ? 'PASS' : 'FAIL'}</span> — ${r.name}
+          <div class="detail">actual: ${r.actual} | expected: ${r.expected} (tol: ${r.tol})</div>
+        </div>
+      `).join('');
+    })();
+  </script>
+</body>
+</html>

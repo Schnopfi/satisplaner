@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SatisPlaner — Satisfactory 1.0 Power Planer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles/main.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="caution-stripe"></div>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark">SP</div>
+        <div>
+          <h1 id="brandTitle">SatisPlaner</h1>
+          <div class="subtitle" id="brandSubtitle">Satisfactory 1.0 • Power &amp; Factory Engineering</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Hauptnavigation">
+        <button type="button" class="nav-btn active" data-view="power">
+          <span>⚡</span>
+          <span id="navPowerLabel">Power Planer</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="items">
+          <span>🏭</span>
+          <span id="navItemsLabel">Item Planer</span>
+          <span class="pill-soon" id="step2Pill">Schritt 2</span>
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <select id="presetSelect" class="preset-select" aria-label="Preset auswählen"></select>
+        <button type="button" class="btn btn-primary" id="copyBlueprintBtn">Bauplan kopieren</button>
+        <button type="button" class="btn" id="resetBtn">Zurücksetzen</button>
+        <div class="lang-toggle" role="group" aria-label="Sprache">
+          <button type="button" class="lang-btn active" data-lang="de">DE</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- Step 1: Power Planner -->
+    <section id="powerPlannerView">
+      <div class="power-type-bar" role="tablist">
+        <button type="button" class="type-tab active" data-type="nuclear" id="typeTabNuclear">☢ Atomkraft</button>
+        <button type="button" class="type-tab" data-type="fuel" id="typeTabFuel">🛢 Öl / Treibstoff</button>
+        <button type="button" class="type-tab" data-type="coal" id="typeTabCoal">⛏ Kohlekraft</button>
+      </div>
+
+      <div class="workspace-grid">
+        <!-- Left Configuration Column -->
+        <aside>
+          <div class="panel">
+            <div class="panel-header">
+              <h2 id="nodesHeading">Ressourcen-Nodes</h2>
+              <button type="button" class="btn btn-sm btn-primary" id="addNodeBtn">+ Node hinzufügen</button>
+            </div>
+            <div class="panel-body">
+              <div id="nodesList" class="nodes-list"></div>
+              <div id="nodesTotalBar" class="nodes-total-bar"></div>
+              <div id="nodesHintNote" class="hint-note"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 id="recipesHeading">Rezepte &amp; Strategie</h2>
+            </div>
+            <div class="panel-body" id="recipesBody"></div>
+          </div>
+        </aside>
+
+        <!-- Right Results Dashboard -->
+        <section>
+          <div id="kpiGrid" class="kpi-grid"></div>
+
+          <div class="panel">
+            <div id="resultTabs" class="result-tabs"></div>
+            <div id="resultBody" class="panel-body"></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Step 2: Item Planner Placeholder -->
+    <section id="itemPlannerView" class="hidden">
+      <div class="step2-card">
+        <span class="badge raw">ROADMAP</span>
+        <h2 id="step2Title">Item Planer — kommt in Schritt 2</h2>
+        <p id="step2Desc" class="text-secondary"></p>
+        <ul id="step2List" class="step2-list"></ul>
+        <button type="button" class="btn btn-primary" id="backToPowerBtn">Zurück zum Power Planer</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span>SatisPlaner • Alle Werte basieren auf Satisfactory 1.0</span>
+    <span>Local-first • Kein Build-Step erforderlich</span>
+  </footer>
+
+  <!-- Classic defer scripts (works via http:// and file:// without CORS) -->
+  <script defer src="src/data/i18n.js"></script>
+  <script defer src="src/data/gameData.js"></script>
+  <script defer src="src/engine/powerCalculator.js"></script>
+  <script defer src="src/ui/flowDiagram.js"></script>
+  <script defer src="src/ui/render.js"></script>
+  <script defer src="src/app.js"></script>
+</body>
+</html>
